@@ -5,12 +5,12 @@ import { diskGraphError } from '../disk-graph';
 import { ROOT_ID } from '../well-known-ids';
 import { ok, fail } from '../errors';
 import { generateUniqueId } from '../names';
-import { z } from 'zod';
+import { z } from 'zod/mini';
 
 const STORAGE_KEY = 'terminalos.manifest';
 
 const manifestSchema = z.object({
-	localScope: z.string().optional(),
+	localScope: z.optional(z.string()),
 	volume: terminalVolumeSchema,
 	nodes: z.array(fsNodeSchema)
 });

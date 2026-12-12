@@ -1,7 +1,7 @@
 import { invalidBodyId } from './storage/base64';
 import { diskGraphError } from './disk-graph';
 import { scrubDialerSessions } from '$lib/apps/dialer/portable';
-import { z } from 'zod';
+import { z } from 'zod/mini';
 import type { FsNode, FsResult, NodeId, TerminalVolume } from './types';
 import { fsNodeSchema } from './schemas';
 import { ok, fail } from './errors';
@@ -37,17 +37,17 @@ export type BackupPreferences = {
 };
 
 const backupPreferencesSchema = z.object({
-	tweaks: z
-		.object({
+	tweaks: z.optional(
+		z.object({
 			wallpaper: z.string(),
 			accent: z.string(),
 			tvGridLoop: z.number(),
 			marqueeLoop: z.number(),
 			tvPauseOnHover: z.boolean()
 		})
-		.optional(),
-	conversations: z
-		.record(
+	),
+	conversations: z.optional(
+		z.record(
 			z.string(),
 			z.object({
 				botId: z.string(),
@@ -61,10 +61,10 @@ const backupPreferencesSchema = z.object({
 				updatedAt: z.number()
 			})
 		)
-		.optional(),
-	timezone: z.string().nullable().optional(),
-	windows: z
-		.array(
+	),
+	timezone: z.optional(z.nullable(z.string())),
+	windows: z.optional(
+		z.array(
 			z.object({
 				id: z.string(),
 				x: z.number(),
@@ -74,7 +74,7 @@ const backupPreferencesSchema = z.object({
 				z: z.number()
 			})
 		)
-		.optional()
+	)
 });
 
 // --- Backup format ---
@@ -152,38 +152,26 @@ const backupSchemaV1 = z.object({
 	bodies: z.record(z.string(), z.string())
 });
 
-const backupSchemaV2 = z.object({
-	format: z.literal('terminal-hd'),
-	version: z.literal(2),
-	exportedAt: z.string(),
-	disk: z.object({
-		id: z.string(),
-		name: z.string(),
-		ownedApps: z.array(z.string()).optional()
-	}),
-	nodes: z.array(fsNodeSchema),
-	bodies: z.record(z.string(), z.string()),
-	preferences: backupPreferencesSchema.optional()
-});
-
-const backupSchemaV3 = z.object({
-	format: z.literal('terminal-hd'),
-	version: z.literal(3),
-	exportedAt: z.string(),
-	disk: z.object({
-		id: z.string(),
-		name: z.string(),
-		ownedApps: z.array(z.string()).optional()
-	}),
-	nodes: z.array(fsNodeSchema),
-	bodies: z.record(z.string(), z.string()),
-	preferences: backupPreferencesSchema.optional()
-});
+function versionedBackup(version: 2 | 3) {
+	return z.object({
+		format: z.literal('terminal-hd'),
+		version: z.literal(version),
+		exportedAt: z.string(),
+		disk: z.object({
+			id: z.string(),
+			name: z.string(),
+			ownedApps: z.optional(z.array(z.string()))
+		}),
+		nodes: z.array(fsNodeSchema),
+		bodies: z.record(z.string(), z.string()),
+		preferences: z.optional(backupPreferencesSchema)
+	});
+}
 
 const backupSchema = z.discriminatedUnion('version', [
 	backupSchemaV1,
-	backupSchemaV2,
-	backupSchemaV3
+	versionedBackup(2),
+	versionedBackup(3)
 ]);
 
 // --- Export ---
@@ -221,7 +209,7 @@ export function buildBackup(
 export function validateBackup(data: unknown): FsResult<BackupFile> {
 	const result = backupSchema.safeParse(data);
 	if (!result.success) {
-		return fail('invalid_backup', 'Backup file is not valid', result.error.format());
+		return fail('invalid_backup', 'Backup file is not valid', z.formatError(result.error));
 	}
 	const backup = result.data as BackupFile;
 	scrubDialerSessions(backup.nodes);
