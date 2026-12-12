@@ -21,7 +21,7 @@ async function openNamedTextFile(
 
 export const launchTextEdit: AppLaunchHandler = async (ctx, payload) => {
 	if (payload?.action === 'new') {
-		const name = ctx.fs.availableName(DOCUMENTS_ID, 'Untitled', '.txt');
+		const name = () => ctx.fs.availableName(DOCUMENTS_ID, 'Untitled', '.txt');
 		const result = await ctx.fs.createTextFile(DOCUMENTS_ID, name, '');
 		if (result.ok) ctx.os.openDocument(result.value);
 		return;

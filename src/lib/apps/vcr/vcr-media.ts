@@ -50,15 +50,24 @@ export function downloadUrl(archiveId: string, fileName: string): string {
 }
 
 // Cue and PLAY can overlap. Share their lookup and retain valid misses.
+const METADATA_TIMEOUT_MS = 10_000;
 const urlCache = new Map<string, Promise<string | null>>();
 
 async function lookupPlayableUrl(archiveId: string): Promise<string | null> {
-	const res = await fetch(`https://archive.org/metadata/${archiveId}`);
-	if (!res.ok) throw new Error('Archive metadata unavailable');
-	const json = (await res.json()) as { files?: unknown } | null;
-	if (!Array.isArray(json?.files)) throw new Error('Missing archive file list');
-	const name = pickPlayableFile(json.files);
-	return name ? downloadUrl(archiveId, name) : null;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), METADATA_TIMEOUT_MS);
+	try {
+		const res = await fetch(`https://archive.org/metadata/${archiveId}`, {
+			signal: controller.signal
+		});
+		if (!res.ok) throw new Error('Archive metadata unavailable');
+		const json = (await res.json()) as { files?: unknown } | null;
+		if (!Array.isArray(json?.files)) throw new Error('Missing archive file list');
+		const name = pickPlayableFile(json.files);
+		return name ? downloadUrl(archiveId, name) : null;
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** Return null for iframe fallback. Failed requests can be retried on the next PLAY. */

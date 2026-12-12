@@ -59,6 +59,9 @@ import {
 import { appDataFolder, VOLUME_ID } from './disk-graph';
 import { exclusive } from './storage/transaction';
 
+// Resolve generated names only after earlier queued edits have entered the batch.
+type FileName = string | (() => string);
+
 type TerminalFsSnapshot = {
 	volume: TerminalVolume;
 	nodes: Map<NodeId, FsNode>;
@@ -675,13 +678,23 @@ export class TerminalFS {
 
 	// --- Mutations ---
 
-	availableName(parentId: NodeId, base: string, extension = ''): string {
+	availableName(
+		parentId: NodeId,
+		base: string,
+		extension = '',
+		reserveAppNames?: PersistedAppId
+	): string {
 		const first = base + extension;
-		if (!this.exists(parentId, first)) return first;
+		if (!reserveAppNames && !this.exists(parentId, first)) return first;
 		const names = new Set<string>();
 		for (const node of this.nodes.values()) {
-			if (node.parentId === parentId) names.add(normalizeNameForComparison(node.name));
+			if (
+				node.parentId === parentId ||
+				(reserveAppNames && node.kind === 'file' && node.appId === reserveAppNames)
+			)
+				names.add(normalizeNameForComparison(node.name));
 		}
+		if (!names.has(normalizeNameForComparison(first))) return first;
 		for (let suffix = 2; ; suffix++) {
 			const candidate = base + ' ' + suffix + extension;
 			if (!names.has(normalizeNameForComparison(candidate))) return candidate;
@@ -725,16 +738,17 @@ export class TerminalFS {
 		}
 	}
 
-	private checkDestination(parentId: NodeId, name: string): FsResult<void> {
+	private checkDestination(parentId: NodeId, requestedName: FileName): FsResult<string> {
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
 
+		const name = typeof requestedName === 'function' ? requestedName() : requestedName;
 		if (this.exists(parentId, name)) {
 			return fail('duplicate_name', `A node named "${name}" already exists in this folder`);
 		}
 
-		return ok(undefined);
+		return ok(name);
 	}
 
 	async createFolder(parentId: NodeId, name: string): Promise<FsResult<FsFolder>> {
@@ -817,10 +831,14 @@ export class TerminalFS {
 		return ok(folderId);
 	}
 
-	async createTextFile(parentId: NodeId, name: string, text: string): Promise<FsResult<FsFile>> {
+	async createTextFile(
+		parentId: NodeId,
+		requestedName: FileName,
+		text: string
+	): Promise<FsResult<FsFile>> {
 		if (this.committing || this.replacing)
-			return this.afterCommit(() => this.createTextFile(parentId, name, text));
-		const valid = this.checkDestination(parentId, name);
+			return this.afterCommit(() => this.createTextFile(parentId, requestedName, text));
+		const valid = this.checkDestination(parentId, requestedName);
 		if (!valid.ok) return valid;
 
 		const now = Date.now();
@@ -830,7 +848,7 @@ export class TerminalFS {
 			volumeId: this.volume.id,
 			kind: 'file',
 			parentId,
-			name,
+			name: valid.value,
 			fileType: 'text',
 			opensWith: 'textedit',
 			bodyRef: { kind: 'inline-text', text },
@@ -842,12 +860,12 @@ export class TerminalFS {
 
 	async createFile(
 		parentId: NodeId,
-		name: string,
+		requestedName: FileName,
 		opts: { appId?: AppId; fileType?: FileType; text?: string }
 	): Promise<FsResult<FsFile>> {
 		if (this.committing || this.replacing)
-			return this.afterCommit(() => this.createFile(parentId, name, opts));
-		const valid = this.checkDestination(parentId, name);
+			return this.afterCommit(() => this.createFile(parentId, requestedName, opts));
+		const valid = this.checkDestination(parentId, requestedName);
 		if (!valid.ok) return valid;
 
 		const now = Date.now();
@@ -857,7 +875,7 @@ export class TerminalFS {
 			volumeId: this.volume.id,
 			kind: 'file',
 			parentId,
-			name,
+			name: valid.value,
 			fileType: opts.fileType ?? 'data',
 			opensWith: opts.appId,
 			appId: opts.appId,
@@ -870,13 +888,13 @@ export class TerminalFS {
 
 	async createBlobFile(
 		parentId: NodeId,
-		name: string,
+		requestedName: FileName,
 		data: ArrayBuffer,
 		opts: { appId?: AppId; opensWith?: PersistedAppId; fileType?: FileType; contentType?: string }
 	): Promise<FsResult<FsFile>> {
 		if (this.committing || this.replacing)
-			return this.afterCommit(() => this.createBlobFile(parentId, name, data, opts));
-		const valid = this.checkDestination(parentId, name);
+			return this.afterCommit(() => this.createBlobFile(parentId, requestedName, data, opts));
+		const valid = this.checkDestination(parentId, requestedName);
 		if (!valid.ok) return valid;
 
 		const nodeId = generateUniqueId();
@@ -894,7 +912,7 @@ export class TerminalFS {
 			volumeId: this.volume.id,
 			kind: 'file',
 			parentId,
-			name,
+			name: valid.value,
 			fileType: opts.fileType ?? 'data',
 			// The creator and handler can differ, e.g. Recorder and Player.
 			opensWith: opts.opensWith ?? opts.appId,

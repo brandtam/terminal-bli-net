@@ -35,7 +35,7 @@ export function stickyFromFile(f: Readonly<FsNode> | null | undefined): StickyNo
  * reads notes straight from the filesystem, and each open window views its file.
  */
 export async function createStickyNote(fs: TerminalFS): Promise<string> {
-	const name = fs.availableName(DOCUMENTS_ID, 'Untitled Note');
+	const name = () => fs.availableName(DOCUMENTS_ID, 'Untitled Note', '', 'stickies');
 	const data = JSON.stringify({ title: '', body: '', color: DEFAULT_COLOR });
 	const result = await fs.createFile(DOCUMENTS_ID, name, {
 		appId: 'stickies',

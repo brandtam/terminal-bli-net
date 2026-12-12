@@ -4,6 +4,7 @@
 	import { RECORDINGS_ID } from '$lib/terminalos';
 	import { getAppContext } from '$lib/os/os-context';
 	import { estimateCapacity, isNearCapacity } from '$lib/os/capacity';
+	import { saveRecording } from './save-recording';
 	import { recorderState } from './recorder-state.svelte';
 
 	// Zero-prop: fs comes from the host context. The global "● REC" menu-bar badge
@@ -75,21 +76,7 @@
 
 	async function saveClip(blob: Blob, duration: number, request: number) {
 		const bytes = await blob.arrayBuffer();
-		let clipNumber = recordings.length + 1;
-		let name = `Clip ${clipNumber} (${duration}s).webm`;
-		while (fs.exists(RECORDINGS_ID, name)) {
-			clipNumber++;
-			name = `Clip ${clipNumber} (${duration}s).webm`;
-		}
-		const result = await fs.createBlobFile(RECORDINGS_ID, name, bytes, {
-			// Recorder is the creator; the system Player is the handler that
-			// opens the clip — so it stays playable even if Recorder (a store
-			// app) is uninstalled.
-			appId: 'recorder',
-			opensWith: 'player',
-			fileType: 'recording',
-			contentType: blob.type
-		});
+		const result = await saveRecording(fs, bytes, blob.type, duration);
 		if (result.ok) {
 			if (disposed) return;
 			refreshRecordings();
