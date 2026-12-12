@@ -30,14 +30,15 @@ Install Dialer from Computer Store via My Shelf. WebAssembly must be enabled. A 
 Most contributors can use the tests without any credentials. The [environment reference](../.env.example) groups settings by Worker. To exercise a live provider, use dedicated development credentials and expect billable requests.
 
 1. In the repository root, put one provider key in a gitignored `.dev.vars` file. Use `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. Keep secrets out of public variables and PRs.
-2. Start the companion Worker in a separate terminal from the repo root. It hosts the spend ledger and reminder agent.
+2. In your local [web Worker config](../wrangler.jsonc), temporarily add the **name** of that provider key to the existing `secrets.required` list. For example, use `"required": ["TURNSTILE_SECRET", "OPENAI_API_KEY"]` for OpenAI. Keep the value only in `.dev.vars`. Wrangler filters out undeclared provider keys, so the file alone is insufficient. Keep this edit out of commits and undo just that addition after testing. Check `git diff -- wrangler.jsonc` before staging changes.
+3. Start the companion Worker in a separate terminal from the repo root. It hosts the spend ledger and reminder agent.
 
    ```sh
    pnpm exec wrangler dev --local --config workers/reminder-agent/wrangler.jsonc --port 8788
    ```
 
-3. Run `pnpm dev` in another terminal. Open TV Guide and choose an airing show. If the ledger is unavailable, check the companion terminal and the `SPEND_LEDGER` binding. The checked-in web configuration requires that service even when you have a provider key. Leave spend enforcement enabled.
-4. For reminder work, use the [companion tests](../workers/reminder-agent/test/) first. Real confirmation links require a separate companion `EMAIL_SECRET`, matching content and confirmation URLs, and a configured sender. The checked-in companion URLs point at production. Use isolated test destinations and local overrides before trying delivery.
+4. Start or restart `pnpm dev` in another terminal. Open TV Guide and choose an airing show. If the ledger is unavailable, check the companion terminal and the `SPEND_LEDGER` binding. The checked-in web configuration requires that service even when you have a provider key. Leave spend enforcement enabled.
+5. For reminder work, use the [companion tests](../workers/reminder-agent/test/) first. Real confirmation links require a separate companion `EMAIL_SECRET`, matching content and confirmation URLs, and a configured sender. The checked-in companion URLs point at production. Use isolated test destinations and local overrides before trying delivery.
 
 [Web Worker configuration](../wrangler.jsonc) defines the service bindings and default models. [Companion configuration](../workers/reminder-agent/wrangler.jsonc) defines the email binding and spend ceilings. The [deployment guide](changesets.md#deployment-setup) separates Worker secrets from GitHub deployment tokens. Dialer moderation defaults to `hold`, so new community content can stay hidden. Automated text review requires `DIALER_MODERATION=live`, an Anthropic key and the moderation counter. Require `ANTHROPIC_API_KEY` in the web Worker’s `secrets.required` when enabling live review. Images and text over 6,000 characters stay held.
 
