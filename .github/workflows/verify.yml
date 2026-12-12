@@ -59,7 +59,18 @@ jobs:
           pnpm lint:bots
           pnpm lint:backup
           pnpm test:unit
-      - run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Install Chromium and its Ubuntu dependencies
+        run: |
+          # Playwright runs apt-get update via sudo. Unrelated third-party feeds
+          # on hosted runners can fail independently of the Ubuntu archives.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          config=/etc/apt/apt.conf.d/99-playwright-sources
+          trap 'sudo rm -f "$config"' EXIT
+          sudo tee "$config" >/dev/null <<'APT'
+          Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          APT
+          pnpm exec playwright install --with-deps chromium --only-shell
       - run: pnpm test
       - run: pnpm smoke:worker
       - run: pnpm exec wrangler deploy --dry-run --config workers/reminder-agent/wrangler.jsonc
