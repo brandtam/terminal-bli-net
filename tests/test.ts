@@ -1,3 +1,5 @@
+import { gzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 async function loadDesktop(page: Page) {
@@ -545,4 +547,61 @@ test('an unreadable disk offers recovery without replacing its bytes', async ({ 
 	await expect(page.getByRole('alert')).toContainText('Terminal HD could not open');
 	await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
 	expect(await page.evaluate(() => localStorage.getItem('terminalos.manifest'))).toBe('{broken');
+});
+
+test('Dialer loads only its machine on launch and navigates an offline board', async ({ page }) => {
+	test.setTimeout(45000);
+	const wasm: string[] = [];
+	page.on('request', (request) => {
+		if (request.url().endsWith('.wasm')) wasm.push(request.url());
+	});
+	await page.route('**/api/dialer/**', (route) => route.fulfill({ status: 503 }));
+	await loadDesktop(page);
+	await closeWelcome(page);
+	expect(wasm).toEqual([]);
+	await purchaseStoreApp(page, 'dialer', 'ent');
+	await installShelfApp(page, 'dialer');
+	await openTerminalHD(page);
+	await openFinderFolder(page, 'Applications');
+	await page.dblclick('.finder-item:has-text("Dialer.app")');
+	await expect(page.locator('.dial-screen')).toBeVisible();
+	expect(wasm).toHaveLength(1);
+	expect(wasm[0]).toContain('dialer_bg.');
+	// A real call has a 7% chance of a busy signal. Exercise the connected path.
+	await page.evaluate(() => {
+		const original = Math.random;
+		Math.random = () => 0.1 + 0.9 * original();
+	});
+	await page.keyboard.type('5552323');
+	await page.keyboard.press('Enter');
+	const term = page.locator('.dialer .term');
+	await expect(term).toContainText('PRESS ANY KEY', { timeout: 16000 });
+	await page.keyboard.press('x');
+	await expect(term).toContainText('MAIN MENU');
+	await page.keyboard.press('m');
+	await expect(term).toContainText('MESSAGE BOARDS');
+	await page.keyboard.press('q');
+	await page.keyboard.press('f');
+	await expect(term).toContainText('FILE # TO READ');
+	expect(wasm).toHaveLength(1);
+});
+
+test('a fresh desktop fits the initial asset budget without wasm', async ({ page }) => {
+	await loadDesktop(page);
+	await expect(page.locator('.window .title:has-text("Welcome")')).toBeVisible();
+	const paths = await page.evaluate(() =>
+		window.performance
+			.getEntriesByType('resource')
+			.map((e) => new URL(e.name).pathname)
+			.filter((path) => path.startsWith('/_app/immutable/') && /\.(css|js|wasm)$/.test(path))
+	);
+	const files = [...new Set(paths)];
+	expect(files.some((f) => f.endsWith('.wasm'))).toBe(false);
+	expect(files.some((f) => f.includes('WelcomeWindow'))).toBe(true);
+	const bytes = files.reduce(
+		(sum, f) => sum + gzipSync(readFileSync('.svelte-kit/output/client' + f)).length,
+		0
+	);
+	console.log('First visit JS + CSS + WASM (gzip bytes)', bytes);
+	expect(bytes).toBeLessThanOrEqual(127252);
 });

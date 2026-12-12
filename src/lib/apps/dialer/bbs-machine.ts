@@ -964,7 +964,7 @@ export function deliver(
 				]);
 			}
 			const prints = response.held
-				? ['{Y}SAVED. THE SYSOP REVIEWS NEW MESSAGES OVERNIGHT.{/}']
+				? ['{Y}SAVED. HELD FOR REVIEW. THE SYSOP REVIEWS NEW MESSAGES OVERNIGHT WHEN AVAILABLE.{/}']
 				: ['{*G}POSTED. THE BOARD REMEMBERS.{/}'];
 			if (action === Delivery.RefreshPosts) {
 				return {
@@ -1056,7 +1056,9 @@ export function deliver(
 				]);
 			}
 			const prints = response.held
-				? ['{Y}RECEIVED. THE SYSOP REVIEWS NEW FILES OVERNIGHT -- CHECK BACK TOMORROW.{/}']
+				? [
+						'{Y}RECEIVED. THE SYSOP REVIEWS NEW FILES OVERNIGHT WHEN AVAILABLE. IMAGES AND LONG FILES NEED MANUAL REVIEW.{/}'
+					]
 				: ['{*G}RECEIVED. THE RATIO SMILES ON YOU: +3 CREDITS.{/}'];
 			// Refresh the listing so the caller sees their file (or doesn't, if held).
 			return {

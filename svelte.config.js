@@ -13,7 +13,11 @@ const config = {
 		// and rewrites whatever `main` points at, and the real config's `main` is
 		// the hand-written Worker entry (src/worker/index.ts) that wraps the
 		// generated SvelteKit worker with Durable Objects and cron dispatch.
-		adapter: adapter({ config: 'wrangler.adapter.jsonc' })
+		adapter: adapter({
+			config: 'wrangler.adapter.jsonc',
+			// Parallel preview requests must never share the developer's SQLite files.
+			platformProxy: process.env.TERMINAL_E2E ? { persist: false } : undefined
+		})
 	}
 };
 

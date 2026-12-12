@@ -7,8 +7,9 @@ export type BodyEntry = {
 
 export interface ManifestStore {
 	/** Revision observed by the last successful load or save, used under the disk lock. */
-	readonly localScope?: string;
 	readonly lastRevision?: string | null;
+	/** Device-only identifier, rotated on restore and reinstall. */
+	readonly localScope?: string;
 	revision?(): string | null;
 	load(): Promise<{ volume: TerminalVolume; nodes: FsNode[] } | null>;
 	save(
