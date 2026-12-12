@@ -21,6 +21,7 @@ The manifest owns:
 - About specs
 - optional status badges
 - optional document handler declarations through `opens`
+- optional `launch` overrides, `store` listings and `iconSprite` rows
 
 The catalog layer derives compatibility structures from the manifest list:
 
@@ -38,7 +39,7 @@ Windows use a flat model:
 - Prefix matches expose the tail as named args through `ctx.window.args`.
 - Exact matches may also provide static args, as Finder and Trash do for their folder ids.
 
-All app windows render through `WindowHost.svelte`. Window components receive no bespoke props. They read `getAppContext()` for the OS API, filesystem, current window handle, and future storage/capability/lifecycle handles.
+All app windows render through `WindowHost.svelte`. Window components receive no bespoke props. They read `getAppContext()` for the OS API, filesystem, current window handle, and the [storage and lifecycle services](0006-app-context-services.md). Capabilities remain reserved.
 
 Document handlers are declared on manifest windows with `opens`. For now, document handlers should be prefix windows so LaunchServices can mint a document-specific target id from the file id.
 
@@ -48,7 +49,7 @@ Adding a normal fixed-window app should not require editing OS render code. The 
 
 1. create a zero-prop Svelte component
 2. add a manifest entry
-3. add store data if sold in the Computer Store
+3. include a `store` block on that manifest for a Computer Store listing
 4. run manifest conformance tests
 
 The manifest is now the deep module for app identity. This improves locality: app metadata changes stay near the app declaration, and the OS host remains generic.
@@ -62,10 +63,8 @@ The compiler and tests guard the main contract:
 - document-handler type collisions fail loudly.
 - a synthetic manifest-only app resolves, routes, launches, and renders without OS edits.
 
-## Current Exceptions
+## Exceptions resolved by v1.1.0
 
-Custom launch behavior is not fully manifest-driven yet. `stickies`, `textedit`, and `chatrbot` register handlers from `Desktop.svelte`, and the special-launch app list is hardcoded. This is acceptable as a transition point, but it is the largest remaining leak in the add-on architecture.
+Custom launches originally required a Desktop registration and a hardcoded list. TextEdit, Stickies and Chatrbot now declare handlers on their manifests. `synthAppLaunchStrategy` in [app-catalog.ts](../../src/lib/terminalos/apps/app-catalog.ts) derives the fixed, custom or unavailable launch path. The Dock passes installed app IDs through `os.launchApp()`.
 
-The next deepening should move custom launch declarations and handlers closer to the manifest/add-on layer, then derive special-launch detection, Dock launch entries, and launch routing from that same source.
-
-The Computer Store also keeps a curated visual catalog. That can stay separate for presentation, but tests should ensure every sellable catalog app is represented or intentionally omitted.
+[ADR 0007](0007-manifest-derived-store-catalog.md) replaced the separate Computer Store catalog with manifest-derived listings and added app-supplied icons.

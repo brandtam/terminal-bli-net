@@ -89,7 +89,7 @@ async function* backupBodyEntries(backup: BackupFile): AsyncIterable<BodyEntry> 
 	}
 }
 
-const README_CONTENT = `README.TXT — Terminal v1.0
+const README_CONTENT = `README.TXT — Terminal
 
 Terminal is a desktop OS that lives in a browser tab. Apps run inside it.
 You drag windows. You open the menu bar. You change the timezone by clicking the clock.
@@ -108,9 +108,9 @@ NAVIGATION
 - x in the top-left closes it
 
 KEYBOARD SHORTCUTS
-- Cmd+N open the default app for whatever's focused
+- Cmd+N run the active app’s New command if available
 - Cmd+W close the front window
-- Cmd+, open Tweaks (preferences)
+- Cmd+, open app preferences or System Preferences
 
 THE CLOCK
 Top-right of the menu bar. Click it to change timezone. Every time-aware
@@ -123,7 +123,12 @@ its "About" page. That's where the app-specific manual lives — not here.
 
 FAQ
 What's the deal with the airing rule? Open chatrbot's Help menu.
-Where's my data? In this browser. The disk manifest and preferences live in localStorage; binary file bodies live in IndexedDB. There is no server. Closing the tab loses nothing; clearing site data loses everything.
+Where's my data? This browser keeps the disk manifest and preferences in
+localStorage and binary files in IndexedDB. Before clearing site data,
+click the desktop and choose Special > Backup Terminal HD… in Finder.
+Keep backups private. They can contain conversations and recordings.
+Dialer accounts and online posts live on the server. Chat sends messages
+to an AI provider. Restoring a disk does not restore your sign-in.
 Why does it look like this? Because we like it.`;
 
 const PRICING_CONTENT = `Pricing.txt

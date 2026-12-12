@@ -27,10 +27,10 @@ fine." A fuzzy guarantee was rejected. At the same time, this codebase is meant
 to read as a reference example, so the design is held to a principal-engineer
 bar: a clean seam, real tests on the invariant, and observability.
 
-Cloudflare Pages cannot host Durable Objects (this is why `ReminderAgent`
-already runs as a separate Worker bound over a `services` binding). So an exact,
-serialized counter cannot live in the Pages app — it must live in a Worker the
-Pages app calls.
+At the time of this decision, the site used Cloudflare Pages and relied on a
+separate Worker to host `ReminderAgent`. [ADR 0008](0008-app-owned-api-routes.md)
+moved the site to Workers. The ledger and reminder agent still share the
+companion Worker.
 
 Alternatives considered:
 
@@ -56,9 +56,9 @@ behind one port with two adapters.
 
 - **`DurableObjectSpendLedger`** (production) — backed by one global Durable
   Object instance living in the existing `terminal-reminder-agent` Worker,
-  reached from the Pages app over the `services` RPC binding. Its single-instance
+  reached from the web Worker via `SPEND_LEDGER.fetch()`. Its single-instance
   serialization is what makes counts exact.
-- **`InMemorySpendLedger`** (development and tests) — no deployed dependency.
+- **`InMemorySpendLedger`** (isolated development and tests) — see the binding rules below.
 
 **Reserve-then-reconcile.** On admission the ledger debits the request's
 worst-case cost (derived from conservative input tokens, `maxTokens`, cache-aware
@@ -70,8 +70,7 @@ streams only those reserved providers. When the stream finishes,
 fallback holds. Ceilings therefore reflect money _committed_, not only money
 _spent_, which closes the check-before/record-after gap. The design deliberately
 errs safe: when reservations fill a ceiling, requests are refused or fallbacks
-are omitted even if actual spend would have fit. Overshoot is impossible;
-occasional early refusal is accepted.
+are omitted even if actual spend would have fit. This protects the caps only while pricing and token bounds cover actual costs.
 
 **Streaming and fallback.** Both adapters select the core's commit policy for
 every reservation, including holds restored from the existing `ledger` snapshot.
@@ -117,19 +116,23 @@ is a fairness control, not a money guarantee, and approximate counting there is
 acceptable. Chat and subscription counters derive the UTC hour key and TTL
 from one timestamp, with a 60-second floor. The next hour uses a new key.
 
-**Fail closed.** If the ledger is unreachable, production refuses the request
-(no authority ⇒ no budget). Development uses the in-memory adapter, so it fails
-open without special-casing.
+**Fail closed.** [The factory](../../src/lib/server/spend-ledger/factory.ts)
+always uses a configured service binding. An unreachable binding denies new
+spend. A missing binding permits an in-memory ledger only in development or
+tests with `SPEND_LEDGER_REQUIRED` unset or different from `true`. The web
+Worker sets it to `true`, so local chat with the checked-in configuration
+also needs the companion Worker.
 
-**Turnstile.** A Turnstile Gate is required before the ledger is consulted, so
-automated floods never reach the spend path. This is what keeps a single human's
-worst case bounded and lets the per-IP throttle stay approximate.
+**Turnstile.** Before consulting the ledger, the production chat route
+requires a verified challenge or a valid signed chat session token. A token
+lasts 30 minutes and can cover multiple requests. Each request still needs
+its own budget decision.
 
 ## Consequences
 
-- Configured caps become true ceilings: spend cannot exceed them under any
-  concurrency. This is the property the owner required.
-- A single global DO instance serializes every chat request through one RPC hop.
+- Concurrent admissions count outstanding holds, even when usage arrives late.
+  Provider invoices remain external to the ledger.
+- A single global DO instance serializes every chat request through the companion Worker.
   At hobby traffic this is invisible; it would become a throughput bottleneck at
   serious scale, at which point the ledger would shard (e.g. time-bucketed
   instances) — a known, deferred evolution.
@@ -142,6 +145,6 @@ worst case bounded and lets the per-IP throttle stay approximate.
   the in-memory adapter, plus a Workers-pool test for the DO adapter.
 - The ledger emits structured reserve/commit/refund/deny events so the cap can be
   observed working in production.
-- KV remains for the per-IP rate throttle only. The old `spend.ts` dollar logic
+- Within chat accounting, KV handles the per-IP rate throttle only. The old `spend.ts` dollar logic
   is superseded by the ledger; its pricing table (`MODEL_PRICING_USD_PER_MILLION`)
   is retained and reused for worst-case and actual cost.
