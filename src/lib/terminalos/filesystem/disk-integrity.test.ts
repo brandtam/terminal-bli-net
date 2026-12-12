@@ -323,3 +323,20 @@ it('opens a legacy disk missing the AppData container and shares its login scope
 	first.destroy();
 	second.destroy();
 });
+
+it('refreshes a stale backup exporter before retry even without broadcasts', async () => {
+	vi.stubGlobal('BroadcastChannel', undefined);
+	const manifest = new InMemoryManifestStore();
+	const writer = await TerminalFS.open(manifest);
+	const reader = await TerminalFS.open(manifest);
+	try {
+		expect((await writer.createFolder(DOCUMENTS_ID, 'new folder')).ok).toBe(true);
+		expect(await reader.exportBackup()).toMatchObject({ ok: false, error: { code: 'disk_busy' } });
+		const retry = await reader.exportBackup();
+		if (!retry.ok) throw new Error(retry.error.message);
+		expect(retry.value.nodes.some((node) => node.name === 'new folder')).toBe(true);
+	} finally {
+		writer.destroy();
+		reader.destroy();
+	}
+});

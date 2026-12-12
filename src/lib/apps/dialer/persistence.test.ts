@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { TerminalFS } from '$lib/terminalos/filesystem/terminal-fs';
 import {
 	freshProgress,
@@ -194,7 +194,6 @@ it('scrubs untagged legacy AppData while leaving unrelated progress files alone'
 it('writes both changed documents together, skips unchanged saves and reports failures', async () => {
 	const { InMemoryManifestStore } =
 		await import('$lib/terminalos/filesystem/storage/storage-types');
-	const { vi } = await import('vitest');
 	const manifest = new InMemoryManifestStore();
 	const fs = await TerminalFS.open(manifest);
 	await fs.getAppDataFolder('dialer');
@@ -209,7 +208,6 @@ it('writes both changed documents together, skips unchanged saves and reports fa
 });
 
 it('retains a device login across reloads but invalidates it even if Dialer was closed during restore', async () => {
-	const { vi } = await import('vitest');
 	const { LocalStorageManifestStore } =
 		await import('$lib/terminalos/filesystem/storage/local-storage-adapter');
 	const data = new Map<string, string>();
@@ -241,4 +239,39 @@ it('retains a device login across reloads but invalidates it even if Dialer was 
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+it('does not resurrect a login after a failed first save', async () => {
+	const fs = createDisk();
+	const folder = await fs.getAppDataFolder('dialer');
+	if (!folder.ok) throw new Error(folder.error.message);
+	const create = vi.spyOn(fs, 'createFile').mockResolvedValue({
+		ok: false,
+		error: { code: 'quota_exceeded', message: 'Disk full' }
+	});
+	await expect(saveProgress(fs, withSession())).rejects.toThrow('Disk full');
+	create.mockRestore();
+	expect(
+		(
+			await fs.createFile(folder.value, 'progress.json', {
+				appId: 'dialer',
+				text: JSON.stringify(freshProgress())
+			})
+		).ok
+	).toBe(true);
+	expect((await loadProgress(fs)).session).toBeNull();
+});
+
+it('does not let a delayed login save undo a later logout', async () => {
+	const fs = createDisk();
+	await saveProgress(fs, freshProgress());
+	const folder = await fs.getAppDataFolder('dialer');
+	const pending = Promise.withResolvers<typeof folder>();
+	vi.spyOn(fs, 'getAppDataFolder').mockReturnValueOnce(pending.promise);
+	const login = saveProgress(fs, withSession());
+	await saveProgress(fs, freshProgress());
+	pending.resolve(folder);
+	await login;
+	expect((await loadProgress(fs)).session).toBeNull();
+	fs.destroy();
 });

@@ -1,5 +1,7 @@
 name: Verify Terminal
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -40,6 +42,9 @@ jobs:
           check-latest: true
       - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - run: pnpm install --frozen-lockfile
+      - name: Validate branch changesets
+        if: github.event_name == 'pull_request'
+        run: pnpm changeset:check-pr
       - name: Verify production assets before installing Rust tools
         run: |
           pnpm build
@@ -59,6 +64,7 @@ jobs:
           pnpm lint:bots
           pnpm lint:backup
           pnpm test:unit
+          node scripts/smoke-dev.mjs
       - name: Install Chromium and its Ubuntu dependencies
         run: |
           # Playwright runs apt-get update via sudo. Unrelated third-party feeds

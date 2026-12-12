@@ -23,7 +23,8 @@ export default defineConfig(({ mode }) => {
 						preprocess: vitePreprocess(),
 						// Keep adapter output separate from the entry that adds Durable Objects and cron.
 						adapter: adapter({
-							config: 'wrangler.adapter.jsonc'
+							config: 'wrangler.adapter.jsonc',
+							platformProxy: { configPath: 'wrangler.jsonc', remoteBindings: false }
 						})
 					}),
 			// Bundle visualizer — only added for an analyze build, so normal builds and
@@ -39,9 +40,9 @@ export default defineConfig(({ mode }) => {
 					]
 				: [])
 		],
-		// Keep the dev renderer and compiled components on one Svelte context
-		// during the first request, before Vite's dependency cache is warm.
-		ssr: { optimizeDeps: { exclude: ['svelte'] } },
+		// Share Svelte context and Kit's HttpError class on cold dev requests.
+		// Prebundling duplicates can turn a route's intended 400 into a 500.
+		ssr: { optimizeDeps: { exclude: ['svelte', '@sveltejs/kit'] } },
 		resolve: {
 			alias: {
 				$lib: new URL('./src/lib', import.meta.url).pathname,

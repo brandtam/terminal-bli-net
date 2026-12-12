@@ -104,14 +104,19 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	return fresh;
 }
 
+// A slow save must not reinstate a credential after a newer save or logout.
+const latestSave = new WeakMap<TerminalFS, symbol>();
+
 export async function saveProgress(fs: TerminalFS, progress: DialerProgress): Promise<void> {
 	const scope = fs.localScope;
+	const save = Symbol();
+	latestSave.set(fs, save);
+	if (!progress.session) remember(fs, null);
 	const folder = await fs.getAppDataFolder('dialer');
 	if (!folder.ok) throw new Error(folder.error.message);
 	const listing = await fs.listFolder(folder.value);
 	if (!listing.ok) throw new Error(listing.error.message);
 	if (scope !== fs.localScope) throw new Error('Disk replaced');
-	remember(fs, progress.session);
 	// Start both changes in one TerminalFS batch. A login change alone
 	// need not touch either file.
 	const documents = [
@@ -127,6 +132,8 @@ export async function saveProgress(fs: TerminalFS, progress: DialerProgress): Pr
 		if (!result.ok) throw new Error(result.error.message);
 	});
 	await Promise.all(writes);
+	if (scope !== fs.localScope) throw new Error('Disk replaced');
+	if (progress.session && latestSave.get(fs) === save) remember(fs, progress.session);
 }
 
 /** Add a sighted number (idempotent) — a real dial verifies it later. */

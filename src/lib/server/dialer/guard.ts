@@ -9,7 +9,7 @@ import { validateSession } from './session';
 
 /**
  * The Dialer env, or a 503 that sends clients into LOCAL MODE — either the
- * bindings are missing (plain `pnpm dev`, no cloud resources) or the
+ * database binding is missing or the
  * DIALER_FORCE_LOCAL kill switch is on.
  */
 export function dialerEnv(platform: Readonly<App.Platform> | undefined): DialerEnv {

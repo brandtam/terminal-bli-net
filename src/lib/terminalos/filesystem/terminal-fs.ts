@@ -474,11 +474,14 @@ export class TerminalFS {
 		this.revision = this.manifest.lastRevision;
 	}
 
-	private async refreshAfterConflict(): Promise<void> {
+	private async refreshAfterConflict(onlyIfIdle = false): Promise<void> {
+		// Export does not own a write batch. Never replace edits started during its retry.
+		const busy = () => onlyIfIdle && (this.committing || this.batchSnapshot || this.replacing);
 		try {
 			await exclusive(async () => {
+				if (busy() || this.manifest.revision?.() === this.revision) return;
 				const loaded = await this.manifest.load();
-				if (!loaded) return;
+				if (!loaded || busy()) return;
 				const ids = [...new Set([...this.nodes.keys(), ...loaded.nodes.map((node) => node.id)])];
 				this.applyManifest(loaded);
 				// A missed broadcast gives us no narrower set of affected nodes.
@@ -1821,7 +1824,7 @@ export class TerminalFS {
 
 	async exportBackup(preferences?: BackupPreferences): Promise<FsResult<BackupFileV3>> {
 		await this.flushPersist();
-		return this.checkedWrite<BackupFileV3>(async () => {
+		const result = await this.checkedWrite<BackupFileV3>(async () => {
 			if (this.committing || this.batchSnapshot || this.replacing)
 				return fail('disk_busy', 'Terminal HD is changing. Retry the backup.');
 			// Hold off garbage collection while reading immutable bodies. Edits
@@ -1851,6 +1854,8 @@ export class TerminalFS {
 			const backup = buildBackup(volume, nodes, preferences, bodies);
 			return ok(backup);
 		});
+		if (!result.ok && result.error.code === 'disk_busy') await this.refreshAfterConflict(true);
+		return result;
 	}
 
 	async validateBackup(data: unknown): Promise<FsResult<BackupRestoreResult>> {
