@@ -15,14 +15,14 @@
 	"scripts": {
 		"help": "node scripts/start-here.js",
 		"start-here": "node scripts/start-here.js",
-		"dev": "vite dev",
-		"build": "svelte-kit sync && vite build",
+		"dev": "node scripts/build-wasm.js && vite dev",
+		"build": "node scripts/build-wasm.js && svelte-kit sync && vite build",
 		"preview": "vite preview",
-		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"check": "node scripts/build-wasm.js && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check:watch": "node scripts/build-wasm.js && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"test": "playwright test",
-		"test:unit": "vitest run",
-		"test:unit:watch": "vitest",
+		"test:unit": "node scripts/build-wasm.js && vitest run",
+		"test:unit:watch": "node scripts/build-wasm.js && vitest",
 		"lint": "prettier --check . && eslint .",
 		"lint:bots": "node scripts/lint-bots.js",
 		"lint:backup": "node scripts/lint-backup-coverage.js",
@@ -35,7 +35,8 @@
 		"format": "prettier --write .",
 		"prepare": "husky",
 		"deploy-cloudflare": "pnpm build && wrangler deploy",
-		"deploy-cloudflare:dry": "pnpm build"
+		"deploy-cloudflare:dry": "pnpm build",
+		"wasm": "node scripts/build-wasm.js"
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^0.100.1",

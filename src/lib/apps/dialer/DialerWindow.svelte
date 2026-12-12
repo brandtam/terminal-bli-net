@@ -47,7 +47,6 @@
 		sweepBlock,
 		type SweepResult
 	} from './autodialer';
-	import { ditherImageToPng } from './dither';
 	import { dialerBus } from './bus';
 	import { PHOSPHOR_COLORS, loadPrefs, prefs, setBaud } from './prefs.svelte';
 
@@ -690,6 +689,7 @@
 				if (!blob) return { kind: 'upload', result: 'aborted' };
 				let dataBase64: string;
 				try {
+					const { ditherImageToPng } = await import('./dither');
 					dataBase64 = await ditherImageToPng(blob);
 				} catch {
 					return { kind: 'upload', result: 'refused', message: "THAT IMAGE WON'T DITHER DOWN." };

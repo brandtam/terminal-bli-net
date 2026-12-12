@@ -26,3 +26,6 @@ scheduled_tasks.lock
 
 # Personal song data for the MicroTracker demo — private transcriptions, never ship
 docs/apps-exploration/microtracker/local-songs.js
+
+/target/
+/src/lib/generated/

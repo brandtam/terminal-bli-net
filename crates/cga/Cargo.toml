@@ -1,0 +1,13 @@
+[package]
+name = "cga"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen.workspace = true
+crc32fast = "1.5"
+adler2 = "2"

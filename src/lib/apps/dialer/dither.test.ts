@@ -1,3 +1,4 @@
+import '../../../../vitest-shims/wasm';
 import { describe, it, expect } from 'vitest';
 import { CGA_RGB, ditherToIndices, encodeIndexedPng, fitDimensions, nearestCga } from './dither';
 import { verifyCgaPng } from '$lib/server/dialer/files';

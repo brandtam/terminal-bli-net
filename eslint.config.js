@@ -180,6 +180,16 @@ export default [
 		}
 	},
 	{
-		ignores: ['.svelte-kit/', 'build/', 'node_modules/', 'static/', 'bots/', 'scripts/', '.claude/']
+		ignores: [
+			'target/',
+			'src/lib/generated/',
+			'.svelte-kit/',
+			'build/',
+			'node_modules/',
+			'static/',
+			'bots/',
+			'scripts/',
+			'.claude/'
+		]
 	}
 ];

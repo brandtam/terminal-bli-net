@@ -19,3 +19,5 @@ yarn.lock
 # Prose docs — formatting is authorial, not tool-enforced
 /docs
 CONTEXT.md
+/target
+/src/lib/generated
