@@ -53,6 +53,30 @@ describe('streamCompletion', () => {
 	});
 
 	describe('AnthropicProvider', () => {
+		it('ignores end and late text after error and emits only one usage record', async () => {
+			const handlers: Record<string, (arg?: unknown) => void> = {};
+			mockAnthropicMessagesStream.mockReturnValue({
+				on(event: string, handler: (arg?: unknown) => void) {
+					handlers[event] = handler;
+				}
+			});
+			const { streamCompletion } = await import('./llm');
+			const attempted = vi.fn();
+			const stream = await streamCompletion({
+				systemPrompt: 'test',
+				messages: [],
+				apiKey: 'test',
+				onAttempt: attempted
+			});
+			handlers.text('partial');
+			handlers.error(new Error('failed'));
+			handlers.end();
+			handlers.text('late');
+			const chunks = await collectChunks(stream);
+			expect(chunks.map((chunk) => chunk.type)).toEqual(['text', 'usage']);
+			expect(attempted).toHaveBeenCalledExactlyOnceWith('claude');
+		});
+
 		it('produces correct stream shape with text and done chunks', async () => {
 			// Set up the mock to capture event handlers and fire them
 			const handlers: Record<string, ((...args: unknown[]) => void)[]> = {};

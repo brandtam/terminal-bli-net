@@ -1,6 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 /* eslint-disable no-undef */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
 	canRespond,
 	calculateTokenCostUsd,
@@ -184,4 +184,23 @@ describe('recordMessage', () => {
 		expect(kv._store.get(rateLimitKey(TEST_IP))).toBe('2');
 		expect(kv._store.get(rateLimitKey(ip2))).toBe('1');
 	});
+});
+
+it('captures the chat key and floored TTL before KV reads cross the hour', async () => {
+	vi.useFakeTimers();
+	try {
+		vi.setSystemTime(new Date('2026-01-01T13:59:59Z'));
+		const kv = createMockKV();
+		kv.get = vi.fn(async () => {
+			vi.advanceTimersByTime(1000);
+			return null;
+		}) as unknown as KVNamespace['get'];
+		const put = vi.spyOn(kv, 'put');
+		await recordMessage(kv, TEST_IP);
+		expect(put).toHaveBeenCalledWith('rate:' + TEST_IP + ':2026-01-01-13', '1', {
+			expirationTtl: 60
+		});
+	} finally {
+		vi.useRealTimers();
+	}
 });

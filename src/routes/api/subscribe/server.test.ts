@@ -86,6 +86,32 @@ function makeService(response: Response): Fetcher {
 }
 
 describe('POST /api/subscribe', () => {
+	it.each([
+		['13:59:01', 60],
+		['13:59:59', 60],
+		['14:00:00', 3600]
+	] as const)('uses a valid KV window at %s', async (time, expirationTtl) => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-01-01T' + time + 'Z'));
+			const kv = makeKv();
+			await POST(
+				makeEvent(
+					{ email: 'fan@example.com', timezone: 'UTC', shows: ['seinfeld'] },
+					makeService(Response.json({ ok: true })),
+					kv
+				)
+			);
+			expect(kv.put).toHaveBeenCalledWith(
+				'subscribe-rate:203.0.113.10:2026-01-01-' + time.slice(0, 2),
+				'1',
+				{ expirationTtl }
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('validates and forwards subscriptions to the Reminder Worker service binding', async () => {
 		const service = makeService(Response.json({ ok: true }));
 

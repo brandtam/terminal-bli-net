@@ -163,6 +163,34 @@ function makeBody(timezone: string) {
 }
 
 describe('POST /api/chat', () => {
+	it('settles an attempted stream without final usage at worst case after disconnect', async () => {
+		let source!: ReadableStreamDefaultController<TextChunk>;
+		streamCompletionMock.mockImplementationOnce(async ({ onAttempt }) => {
+			onAttempt?.('openai');
+			return new ReadableStream({
+				start(controller) {
+					source = controller;
+				}
+			});
+		});
+		const event = makeEvent(makeBody('Asia/Kathmandu'));
+		const waitUntil = vi.fn<(work: Promise<void>) => void>();
+		const response = await POST({
+			...event,
+			platform: { ...event.platform, context: { waitUntil } }
+		} as Parameters<typeof POST>[0]);
+		await response.body!.cancel();
+		vi.advanceTimersByTime(61000);
+		source.close();
+		await waitUntil.mock.calls[0][0];
+		expect(reconcileMock).toHaveBeenCalledExactlyOnceWith(
+			'res-1',
+			{ provider: 'openai', usd: 0.05 },
+			expect.any(Date)
+		);
+		expect(releaseMock).not.toHaveBeenCalled();
+	});
+
 	beforeEach(() => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date('2026-01-04T10:00:00Z'));
