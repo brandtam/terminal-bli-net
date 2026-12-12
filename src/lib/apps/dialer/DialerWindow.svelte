@@ -167,18 +167,20 @@
 
 	// Load stored progress once so the dial screen shows the phonebook and the
 	// caller's found numbers straight away.
-	void loadProgress(fs).then((loaded) => {
-		progress = loaded;
-	});
+	function refreshProgress() {
+		const seq = callSeq;
+		void loadProgress(fs).then((loaded) => {
+			if (seq === callSeq) progress = loaded;
+		});
+	}
+	refreshProgress();
 
 	const stopWatching = fs.watch(({ operation }) => {
-		if (operation !== 'restore') return;
+		if (operation !== 'restore' && operation !== 'reinstall') return;
 		session = null;
 		hangupToDial();
 		progress = freshProgress();
-		void loadProgress(fs).then((loaded) => {
-			progress = loaded;
-		});
+		if (operation === 'restore') refreshProgress();
 	});
 
 	lifecycle.onCleanup(() => {

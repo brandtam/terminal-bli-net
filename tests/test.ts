@@ -583,6 +583,13 @@ test('Dialer loads only its machine on launch and navigates an offline board', a
 	await page.keyboard.press('q');
 	await page.keyboard.press('f');
 	await expect(term).toContainText('FILE # TO READ');
+	// A second tab replacing the disk must also terminate the old call.
+	await page.evaluate(() => {
+		const channel = new BroadcastChannel('terminalos-fs');
+		channel.postMessage({ operation: 'reinstall', changedNodeIds: [], changedFolderIds: [] });
+		channel.close();
+	});
+	await expect(page.locator('.dial-screen')).toBeVisible();
 	expect(wasm).toHaveLength(1);
 });
 

@@ -31,6 +31,7 @@ vi.mock('$lib/persistence', () => ({
 	saveSoundPrefs: vi.fn()
 }));
 
+import { clearAllPreferences } from '$lib/persistence';
 import { OsApiClass } from './os-api.svelte';
 
 function createOs() {
@@ -602,6 +603,19 @@ describe('system actions', () => {
 		expect(result.value.preferences?.windows?.[0].id).toBe('welcome');
 		expect(result.value.preferences?.windows?.[0].x).toBe(50);
 		expect(result.value.preferences?.windows?.[1].id).toBe('vcr');
+	});
+
+	it('keeps preferences if reinstall loses a disk revision race', async () => {
+		const { os, fs } = createOs();
+		vi.mocked(clearAllPreferences).mockClear();
+		vi.spyOn(fs, 'reinstallOS').mockResolvedValue({
+			ok: false,
+			error: { code: 'disk_busy', message: 'Disk changed' }
+		});
+		os.reinstallOS();
+		await os.alertSpec?.buttons?.[1].action?.();
+		expect(clearAllPreferences).not.toHaveBeenCalled();
+		expect(os.alertSpec?.body).toBe('Disk changed');
 	});
 
 	it('reinstallOS shows a confirmation alert with Cancel and Reinstall', () => {

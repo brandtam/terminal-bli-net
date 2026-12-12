@@ -751,12 +751,15 @@ export class OsApiClass implements OsApi {
 				{
 					label: 'Reinstall',
 					primary: true,
-					action: () => {
-						this.fs.reinstallOS().then(() => {
-							clearAllPreferences();
-							saveWindows([]);
-							window.location.replace(window.location.pathname);
-						});
+					action: async () => {
+						const result = await this.fs.reinstallOS();
+						if (!result.ok) {
+							this.showAlert({ title: 'Reinstall failed', body: result.error.message });
+							return;
+						}
+						clearAllPreferences();
+						saveWindows([]);
+						window.location.replace(window.location.pathname);
 					}
 				}
 			]
