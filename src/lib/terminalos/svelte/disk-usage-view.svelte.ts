@@ -6,9 +6,17 @@ export function createDiskUsageView(fs: TerminalFS) {
 	let loading = $state(true);
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
+	let destroyed = false;
+	let revision = 0;
+
 	async function load() {
+		if (destroyed) return;
+		if (debounceTimer !== null) clearTimeout(debounceTimer);
+		debounceTimer = null;
+		const current = ++revision;
 		loading = true;
 		const result = await fs.getDiskUsage();
+		if (destroyed || current !== revision) return;
 		if (result.ok) {
 			usage = result.value;
 		}
@@ -18,15 +26,13 @@ export function createDiskUsageView(fs: TerminalFS) {
 	load();
 
 	const unwatch = fs.watch(() => {
-		if (debounceTimer) clearTimeout(debounceTimer);
-		debounceTimer = setTimeout(() => {
-			debounceTimer = null;
-			load();
-		}, 1000);
+		if (debounceTimer !== null) clearTimeout(debounceTimer);
+		debounceTimer = setTimeout(load, 1000);
 	});
 
 	function destroy() {
-		if (debounceTimer) clearTimeout(debounceTimer);
+		destroyed = true;
+		if (debounceTimer !== null) clearTimeout(debounceTimer);
 		unwatch();
 	}
 

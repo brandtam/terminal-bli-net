@@ -114,6 +114,8 @@ describe('synthWindowAppId', () => {
 
 	it('falls back to finder for unknown windows', () => {
 		expect(synthWindowAppId('nope')).toBe('finder');
+		expect(synthWindowAppId('constructor')).toBe('finder');
+		expect(synthWindowAppId('__proto__')).toBe('finder');
 		// Stale `-`-separated ids no longer resolve, so they read as the finder
 		// fallback (they get dropped on restore before this is ever reached live).
 		expect(synthWindowAppId('sticky-123')).toBe('finder');

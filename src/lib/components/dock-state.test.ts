@@ -33,6 +33,15 @@ describe('deriveDockOpenIds', () => {
 		expect(openIds).toContain('chatrbot');
 	});
 
+	it('keeps distinct raw IDs first, then installed owners in Dock order', () => {
+		expect(
+			deriveDockOpenIds(
+				[win('chat:a'), win('sticky:1'), win('chat:b'), win('unknown'), win('chat:a')],
+				[app('stickies'), app('chatrbot'), app('finder')]
+			)
+		).toEqual(['chat:a', 'sticky:1', 'chat:b', 'unknown', 'stickies', 'chatrbot']);
+	});
+
 	it('does not mark installed apps active when no owned window is open', () => {
 		expect(deriveDockOpenIds([win('finder')], [app('textedit')])).not.toContain('textedit');
 	});

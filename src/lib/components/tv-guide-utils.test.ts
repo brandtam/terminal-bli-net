@@ -75,6 +75,9 @@ describe('buildMergedCells', () => {
 		expect(cells[0].span).toBe(2);
 		expect(cells[0].showSlug).toBe('test-show');
 		expect(cells[0].title).toBe('Pilot');
+		expect(cells[0].isLive).toBe(true);
+		expect(buildMergedCells(channel, timeSlots, 1, groupMap)[0].isLive).toBe(true);
+		expect(buildMergedCells(channel, timeSlots, 2, groupMap)[0].isLive).toBe(false);
 	});
 
 	it('handles empty schedule', () => {
