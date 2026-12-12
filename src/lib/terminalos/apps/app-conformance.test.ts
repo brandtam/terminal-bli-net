@@ -1,3 +1,4 @@
+import '../../../../vitest-shims/dialer';
 import { describe, it, expect, expectTypeOf } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
