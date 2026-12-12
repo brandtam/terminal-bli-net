@@ -2,7 +2,8 @@
 
 The public chat endpoint enforces every dollar ceiling through a single
 authoritative Spend Ledger that reserves worst-case cost before a call and
-reconciles to actual cost after, so configured caps cannot be exceeded.
+uses reported usage when available. The guarantee depends on configured prices
+and token bounds covering every provider attempt.
 
 ## Context
 
@@ -48,7 +49,7 @@ Alternatives considered:
 Introduce a **Spend Ledger** as the single authority for every dollar ceiling,
 behind one port with two adapters.
 
-**Port.** `SpendLedger` exposes `reserve`, `commit`/`refund` (reconcile), and
+**Port.** `SpendLedger` exposes `reserve`, `reconcile`, `release`, and
 `status`. The chat route depends only on this interface.
 
 **Adapters.**
@@ -72,10 +73,40 @@ errs safe: when reservations fill a ceiling, requests are refused or fallbacks
 are omitted even if actual spend would have fit. Overshoot is impossible;
 occasional early refusal is accepted.
 
-**Reservation expiry.** Each Reservation carries a short TTL (default 60s, well
-above a 300-token stream). A request that dies after reserving but before
-reconciling has its hold auto-refunded, so the ledger cannot drift upward from
-orphaned holds.
+**Streaming and fallback.** Both adapters select the core's commit policy for
+every reservation, including holds restored from the existing `ledger` snapshot.
+The core's refund policy is only for provisional holds with no provider work.
+Before dispatch the stream records each attempted provider. SDK retries are
+disabled so each attempt uses its own reserved budget. The route keeps draining
+via `waitUntil` after disconnect. It releases only unattempted fallbacks and
+charges the full hold if an attempt ends without reliable final usage, even if
+the provider may have rejected it for free. Anthropic error and end share one
+terminal action.
+
+**Lost settlements.** After the initial 60 seconds a hold still counts against
+both caps. A ten-minute grace period allows delayed usage to replace the
+estimate. On the next admission after grace, the ledger folds unresolved holds
+into committed totals at full value to limit snapshot growth. A lost release can
+therefore reduce available budget for the rest of the billing period. This is
+internal accounting and does not determine the provider's invoice.
+
+**Replay and UTC rollover.** The live reservation ID authorizes one settlement
+or release. The DO persists its removal with the totals in one snapshot. Unknown
+or consumed IDs are ignored, including after eviction and compaction. A delayed
+settlement uses the original provider and UTC buckets. The latest daily bucket
+marks the admission date so out-of-order calls cannot erase newer totals or
+reopen a closed budget. No storage migration or second authority is required.
+Deploy the ledger Worker first so the chat route can rely on these semantics.
+
+**Runtime choice.** Keep the Worker in TypeScript. A local Node 22 Vitest probe
+ran 60,000 sequential two-provider admissions with one reconciliation, one
+release and three core snapshots per request in 294 ms (about 5 microseconds
+per cycle). This excludes RPC, persistent storage, network and concurrent
+backlogs. Each cycle still needs three durable writes and provider streaming
+regardless of the arithmetic language. The workerd regression exercises real
+storage and two evictions. Profile those boundaries and snapshot size under
+load before considering a Rust/WASM core. The probe gives no production latency
+estimate or Rust speed comparison.
 
 **Scope split.** The ledger owns all _dollar_ ceilings — the global Daily
 Circuit Breaker and the per-provider Monthly Provider Cap — exactly. Its daily
@@ -83,7 +114,8 @@ request backstop counts every ledger-adjudicated chat attempt, including
 over-budget refusals, so a valid session cannot hammer the global Durable Object
 for free after a dollar cap trips. The per-IP _rate_ throttle remains in KV: it
 is a fairness control, not a money guarantee, and approximate counting there is
-acceptable.
+acceptable. Chat and subscription counters derive the UTC hour key and TTL
+from one timestamp, with a 60-second floor. The next hour uses a new key.
 
 **Fail closed.** If the ledger is unreachable, production refuses the request
 (no authority ⇒ no budget). Development uses the in-memory adapter, so it fails

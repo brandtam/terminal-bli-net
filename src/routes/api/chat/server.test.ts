@@ -9,6 +9,13 @@ import type { Bot, Channel, Show, TextChunk } from '$lib/types';
 import type { ContentCatalog } from '$lib/server/content-catalog';
 import type { SpendLedger } from '$lib/server/spend-ledger';
 
+const anthropicStream = vi.hoisted(() => vi.fn());
+vi.mock('@anthropic-ai/sdk', () => ({
+	default: class {
+		messages = { stream: anthropicStream };
+	}
+}));
+
 vi.mock('$lib/server/llm', () => ({
 	streamCompletion: vi.fn(),
 	defaultModelFor: (provider: 'claude' | 'openai') =>
@@ -17,6 +24,7 @@ vi.mock('$lib/server/llm', () => ({
 }));
 
 vi.mock('$lib/server/spend', () => ({
+	getModelPricing: vi.fn(),
 	canRespond: vi.fn(),
 	recordMessage: vi.fn()
 }));
@@ -163,6 +171,41 @@ function makeBody(timezone: string) {
 }
 
 describe('POST /api/chat', () => {
+	it('settles a partial Anthropic attempt once when the SDK reports error then end', async () => {
+		const llm = await vi.importActual<typeof import('$lib/server/llm')>('$lib/server/llm');
+		streamCompletionMock.mockImplementationOnce(llm.streamCompletion);
+		const handlers: Record<string, (arg?: unknown) => void> = {};
+		anthropicStream.mockReturnValueOnce({
+			on(event: string, handler: (arg?: unknown) => void) {
+				handlers[event] = handler;
+			}
+		});
+		const hold = {
+			provider: 'claude' as const,
+			model: 'claude-haiku-4-5-20251001',
+			reservationId: 'anthropic',
+			reservedUsd: 0.08,
+			expiresAt: Date.now() + 60000
+		};
+		reserveMock.mockResolvedValueOnce({ ok: true, ...hold, reservations: [hold] });
+		const response = await POST(
+			makeEvent(makeBody('Asia/Kathmandu'), {
+				LLM_PROVIDER_ORDER: 'claude',
+				ANTHROPIC_API_KEY: 'test-key'
+			})
+		);
+		handlers.text('partial');
+		handlers.error(new Error('dropped'));
+		handlers.end();
+		expect(await response.text()).toContain('partial');
+		expect(reconcileMock).toHaveBeenCalledExactlyOnceWith(
+			'anthropic',
+			{ provider: 'claude', usd: 0.08 },
+			expect.any(Date)
+		);
+		expect(releaseMock).not.toHaveBeenCalled();
+	});
+
 	it('settles an attempted stream without final usage at worst case after disconnect', async () => {
 		let source!: ReadableStreamDefaultController<TextChunk>;
 		streamCompletionMock.mockImplementationOnce(async ({ onAttempt }) => {

@@ -46,7 +46,7 @@ export interface ProviderReservation {
 	model: string;
 	/** Worst-case dollars held against the ceilings until reconciled. */
 	reservedUsd: number;
-	/** Epoch ms after which an un-reconciled hold auto-refunds. */
+	/** Epoch ms at which the initial hold enters settlement grace. */
 	expiresAt: number;
 }
 

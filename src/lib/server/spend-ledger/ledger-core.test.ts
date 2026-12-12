@@ -291,3 +291,12 @@ it('does not prune newer commitments when a delayed settlement carries a stale c
 	expect(core.status(after).daily.spentUsd).toBeCloseTo(0.1);
 	expect(core.status(after).monthly.openai.spentUsd).toBeCloseTo(0.1);
 });
+
+it('does not reopen a pruned daily budget for a delayed reserve', () => {
+	const core = makeCore({ dailySpendUsd: 0.2 });
+	const first = core.reserve(OPENAI_800K_INPUT, NOW);
+	if (!first.ok) throw new Error('expected admission');
+	core.reconcile(first.reservationId, { provider: 'openai', usd: 0.12 }, NOW);
+	core.reserve(OPENAI_800K_INPUT, new Date('2026-06-12T00:00:00Z'));
+	expect(core.reserve(OPENAI_800K_INPUT, NOW).ok).toBe(false);
+});

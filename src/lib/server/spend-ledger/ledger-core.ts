@@ -22,6 +22,10 @@ import type {
  * core is deterministic and free of `Date.now()` / `Math.random()`.
  */
 
+// Allow delayed usage to replace the estimate. Beyond this grace period
+// compact abandoned streams into totals, bounding the persisted snapshot.
+const SETTLEMENT_GRACE_MS = 10 * 60_000;
+
 interface Reservation {
 	provider: LlmProvider;
 	model: string;
@@ -45,8 +49,10 @@ export interface LedgerState {
 
 export interface LedgerCoreOptions {
 	ceilings: LedgerCeilings;
-	/** How long a hold survives without reconciliation before auto-refunding. */
+	/** Initial lifetime of a reservation. */
 	reservationTtlMs: number;
+	/** Provisional holds may expire unused. Both streaming adapters require commit. */
+	expiryPolicy?: 'refund' | 'commit';
 	/** Injectable for deterministic tests; defaults to crypto.randomUUID(). */
 	idFactory?: () => string;
 	/** Restore prior state (DO adapter). */
@@ -79,6 +85,7 @@ function monthFromMonthlyKey(key: string): string {
 export class LedgerCore {
 	private readonly ceilings: LedgerCeilings;
 	private readonly ttlMs: number;
+	private readonly commitExpired: boolean;
 	private readonly newId: () => string;
 	private readonly emit: LedgerEventSink;
 
@@ -91,6 +98,7 @@ export class LedgerCore {
 	constructor(opts: LedgerCoreOptions) {
 		this.ceilings = opts.ceilings;
 		this.ttlMs = opts.reservationTtlMs;
+		this.commitExpired = opts.expiryPolicy === 'commit';
 		this.newId = opts.idFactory ?? (() => crypto.randomUUID());
 		this.emit = opts.emit ?? (() => {});
 		this.committedDaily = new Map(Object.entries(opts.state?.committedDaily ?? {}));
@@ -134,11 +142,16 @@ export class LedgerCore {
 		return res;
 	}
 
-	/** Drop expired holds so their dollars stop counting against ceilings. */
+	/** Streaming holds stay in the budget even when no settlement ever arrives. */
 	private purgeExpired(now: Date): void {
 		const cutoff = now.getTime();
 		for (const [id, res] of this.reservations) {
-			if (res.expiresAt <= cutoff) {
+			if (this.commitExpired) {
+				if (res.expiresAt + SETTLEMENT_GRACE_MS <= cutoff) {
+					this.takeReservation(id);
+					this.commit(id, res, res.usd);
+				}
+			} else if (res.expiresAt <= cutoff) {
 				this.takeReservation(id);
 				this.emit({ type: 'expire', reservationId: id, provider: res.provider, usd: res.usd });
 			}
@@ -146,19 +159,32 @@ export class LedgerCore {
 	}
 
 	private pruneHistory(now: Date): void {
-		const keepDays = new Set([utcDayKey(now)]);
-		const keepMonths = new Set([utcMonthKey(now)]);
+		// RPC timestamps can arrive out of order. Keep the current day as a
+		// watermark even when the first mutation after midnight is settlement.
+		const today = utcDayKey(now);
+		const month = utcMonthKey(now);
+		if (!this.committedDaily.has(today) && !this.isClosedDay(today)) {
+			this.committedDaily.set(today, { usd: 0, requests: 0 });
+		}
+		const keepDays = new Set<string>();
+		const keepMonths = new Set<string>();
 		for (const res of this.reservations.values()) {
 			keepDays.add(res.dayKey);
 			keepMonths.add(res.monthKey);
 		}
 
 		for (const dayKey of this.committedDaily.keys()) {
-			if (!keepDays.has(dayKey)) this.committedDaily.delete(dayKey);
+			if (dayKey < today && !keepDays.has(dayKey)) this.committedDaily.delete(dayKey);
 		}
 		for (const key of this.committedMonthly.keys()) {
-			if (!keepMonths.has(monthFromMonthlyKey(key))) this.committedMonthly.delete(key);
+			const bucket = monthFromMonthlyKey(key);
+			if (bucket < month && !keepMonths.has(bucket)) this.committedMonthly.delete(key);
 		}
+	}
+
+	private isClosedDay(dayKey: string): boolean {
+		for (const day of this.committedDaily.keys()) if (day > dayKey) return true;
+		return false;
 	}
 
 	private heldDailyUsd(dayKey: string): number {
@@ -173,7 +199,7 @@ export class LedgerCore {
 		const cutoff = now.getTime();
 		let sum = 0;
 		for (const res of this.reservations.values()) {
-			if (res.dayKey === dayKey && res.expiresAt > cutoff) sum += res.usd;
+			if (res.dayKey === dayKey && (this.commitExpired || res.expiresAt > cutoff)) sum += res.usd;
 		}
 		return sum;
 	}
@@ -182,7 +208,11 @@ export class LedgerCore {
 		const cutoff = now.getTime();
 		let sum = 0;
 		for (const res of this.reservations.values()) {
-			if (res.monthKey === monthKey && res.provider === provider && res.expiresAt > cutoff) {
+			if (
+				res.monthKey === monthKey &&
+				res.provider === provider &&
+				(this.commitExpired || res.expiresAt > cutoff)
+			) {
 				sum += res.usd;
 			}
 		}
@@ -193,7 +223,7 @@ export class LedgerCore {
 		const cutoff = now.getTime();
 		let count = 0;
 		for (const res of this.reservations.values()) {
-			if (res.expiresAt > cutoff) count += 1;
+			if (this.commitExpired || res.expiresAt > cutoff) count += 1;
 		}
 		return count;
 	}
@@ -204,6 +234,8 @@ export class LedgerCore {
 	}
 
 	reserve(req: ReserveRequest, now: Date): ReserveResult {
+		if (this.isClosedDay(utcDayKey(now)))
+			return this.deny('daily-spend', 'Admission day has closed.');
 		this.purgeExpired(now);
 		this.pruneHistory(now);
 
@@ -301,27 +333,30 @@ export class LedgerCore {
 	}
 
 	reconcile(reservationId: string, actual: ReconcileInput, now: Date): void {
-		const res = this.takeReservation(reservationId);
-		const usd = Math.max(0, actual.usd);
+		// A live ID is the single-use authorization. Its removal and the bucket
+		// update share one persisted snapshot, including across DO eviction.
+		const res = this.reservations.get(reservationId);
+		if (!res) return;
+		if (actual.provider !== res.provider || !Number.isFinite(actual.usd) || actual.usd < 0) {
+			throw new Error('Invalid settlement for reservation');
+		}
+		this.takeReservation(reservationId);
+		this.commit(reservationId, res, actual.usd);
+		this.pruneHistory(now);
+	}
 
-		// Commit actual spend even if the hold already expired — the request did
-		// spend the money. Prefer the reservation's buckets so a request that
-		// crossed a day/month boundary settles where it was admitted.
-		const dayKey = res?.dayKey ?? utcDayKey(now);
-		const monthKey = res?.monthKey ?? utcMonthKey(now);
-
+	private commit(reservationId: string, res: Reservation, usd: number): void {
+		const { dayKey, monthKey, provider } = res;
 		const daily = this.committedDaily.get(dayKey) ?? { usd: 0, requests: 0 };
 		this.committedDaily.set(dayKey, { usd: daily.usd + usd, requests: daily.requests });
 
-		const mKey = monthlyKey(monthKey, actual.provider);
+		const mKey = monthlyKey(monthKey, provider);
 		this.committedMonthly.set(mKey, (this.committedMonthly.get(mKey) ?? 0) + usd);
-		this.pruneHistory(now);
-
-		this.emit({ type: 'commit', reservationId, provider: actual.provider, usd });
+		this.emit({ type: 'commit', reservationId, provider, usd });
 	}
 
 	release(reservationId: string, now?: Date): void {
-		this.takeReservation(reservationId);
+		if (!this.takeReservation(reservationId)) return;
 		if (now) this.pruneHistory(now);
 		this.emit({ type: 'refund', reservationId });
 	}

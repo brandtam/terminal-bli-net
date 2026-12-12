@@ -35,6 +35,7 @@ export class SpendLedgerDO extends DurableObject<SpendLedgerDOEnv> {
 			const state = await ctx.storage.get<LedgerState>(STORAGE_KEY);
 			this.core = new LedgerCore({
 				ceilings: resolveCeilings(env),
+				expiryPolicy: 'commit',
 				reservationTtlMs: DEFAULT_RESERVATION_TTL_MS,
 				state,
 				// Production observability — captured by the Worker's `observability`.

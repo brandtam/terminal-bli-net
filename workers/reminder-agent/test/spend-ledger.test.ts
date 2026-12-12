@@ -17,17 +17,21 @@ const SMALL_REQUEST = { candidates: [CANDIDATE], maxInputTokens: 100, maxOutputT
 
 describe('SpendLedgerDO', () => {
 	it('protects holds and consumes settlement once across two evictions', async () => {
-		const { abortAllDurableObjects } = await import('cloudflare:test');
+		async function evict() {
+			await expect(
+				runInDurableObject(ledger('restart'), (_instance, state) => state.abort('test eviction'))
+			).rejects.toThrow('test eviction');
+		}
 		const first = await ledger('restart').reserve(SMALL_REQUEST, NOW);
 		if (!first.ok) throw new Error('expected admission');
-		await abortAllDurableObjects();
+		await evict();
 		const later = NOW + 61_000;
 		const restored = ledger('restart');
 		await restored.reserve(SMALL_REQUEST, later);
 		expect((await restored.status(later)).activeReservations).toBe(2);
 		const actual = { provider: 'openai' as const, usd: 0.0001 };
 		await restored.reconcile(first.reservationId, actual, later);
-		await abortAllDurableObjects();
+		await evict();
 		const replay = ledger('restart');
 		await replay.reconcile(first.reservationId, actual, later);
 		expect((await replay.status(later)).daily.spentUsd).toBe(actual.usd);

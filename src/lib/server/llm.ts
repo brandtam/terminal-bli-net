@@ -25,6 +25,8 @@ export interface LlmProviderConfig {
 }
 
 export interface StreamCompletionParams {
+	/** Called before dispatch, including attempts that never report usage. */
+	onAttempt?: (provider: LlmProvider) => void;
 	systemPrompt: string;
 	messages: ChatMessage[];
 	provider?: LlmProvider;
@@ -179,10 +181,17 @@ async function streamAnthropicCompletion(
 	const maxTokens = options?.maxTokens ?? 1024;
 	const temperature = options?.temperature ?? 1.0;
 
-	const client = new Anthropic({ apiKey });
+	const client = new Anthropic({ apiKey, maxRetries: 0 });
 
 	return new ReadableStream<TextChunk>({
-		async start(controller) {
+		start(controller) {
+			let finished = false;
+			function finish(chunk: TextChunk) {
+				if (finished) return;
+				finished = true;
+				controller.enqueue(chunk);
+				controller.close();
+			}
 			try {
 				const stream = client.messages.stream({
 					model,
@@ -201,18 +210,14 @@ async function streamAnthropicCompletion(
 					}))
 				});
 
-				let usage: LlmTokenUsage = {
-					provider,
-					model,
-					inputTokens: 0,
-					outputTokens: 0
-				};
+				let usage: LlmTokenUsage | undefined;
 
 				stream.on('text', (textDelta) => {
-					controller.enqueue({ type: 'text', text: textDelta });
+					if (!finished) controller.enqueue({ type: 'text', text: textDelta });
 				});
 
 				stream.on('finalMessage', (message) => {
+					if (finished || !message.usage) return;
 					const usageDetails = message.usage as {
 						input_tokens?: number;
 						output_tokens?: number;
@@ -230,19 +235,17 @@ async function streamAnthropicCompletion(
 				});
 
 				stream.on('error', (error) => {
+					if (finished) return;
 					console.error('[llm] Anthropic stream error:', error);
-					controller.enqueue(toErrorChunk(error));
-					controller.close();
+					finish(toErrorChunk(error));
 				});
 
 				stream.on('end', () => {
-					controller.enqueue(usageChunk(usage));
-					controller.close();
+					finish(usage ? usageChunk(usage) : { type: 'done', tokenCount: 0 });
 				});
 			} catch (err) {
 				console.error('[llm] Anthropic completion error:', err);
-				controller.enqueue(toErrorChunk(err));
-				controller.close();
+				finish(toErrorChunk(err));
 			}
 		}
 	});
@@ -255,7 +258,7 @@ async function streamOpenAICompletion(
 	const maxTokens = options?.maxTokens ?? 1024;
 	const temperature = options?.temperature ?? 1.0;
 
-	const client = new OpenAI({ apiKey });
+	const client = new OpenAI({ apiKey, maxRetries: 0 });
 
 	return new ReadableStream<TextChunk>({
 		async start(controller) {
@@ -275,12 +278,7 @@ async function streamOpenAICompletion(
 					]
 				});
 
-				let usage: LlmTokenUsage = {
-					provider,
-					model,
-					inputTokens: 0,
-					outputTokens: 0
-				};
+				let usage: LlmTokenUsage | undefined;
 
 				for await (const chunk of stream) {
 					const delta = chunk.choices[0]?.delta;
@@ -300,7 +298,7 @@ async function streamOpenAICompletion(
 					}
 				}
 
-				controller.enqueue(usageChunk(usage));
+				controller.enqueue(usage ? usageChunk(usage) : { type: 'done', tokenCount: 0 });
 				controller.close();
 			} catch (err) {
 				console.error('[llm] OpenAI completion error:', err);
@@ -329,6 +327,7 @@ async function pipeProviderAttempt(
 	attempt: ProviderAttempt,
 	stopOnProviderError: boolean
 ): Promise<PipeResult> {
+	params.onAttempt?.(attempt.provider);
 	const stream = await streamProviderCompletion({
 		systemPrompt: params.systemPrompt,
 		messages: params.messages,

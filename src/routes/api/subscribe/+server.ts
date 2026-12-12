@@ -1,3 +1,4 @@
+import { hourlyRateWindow } from '$lib/server/spend';
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { validateChatTimezone } from '$lib/server/chat-session';
@@ -76,21 +77,6 @@ function validateKnownShows(shows: string[]): void {
 	}
 }
 
-function subscribeRateLimitKey(ip: string, now: Date = new Date()): string {
-	const yyyy = now.getUTCFullYear();
-	const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
-	const dd = String(now.getUTCDate()).padStart(2, '0');
-	const hh = String(now.getUTCHours()).padStart(2, '0');
-	return `subscribe-rate:${ip}:${yyyy}-${mm}-${dd}-${hh}`;
-}
-
-function secondsUntilNextHour(now: Date = new Date()): number {
-	const nextHour = new Date(now);
-	nextHour.setUTCMinutes(0, 0, 0);
-	nextHour.setUTCHours(nextHour.getUTCHours() + 1);
-	return Math.ceil((nextHour.getTime() - now.getTime()) / 1000);
-}
-
 function resolveSubscribeRateLimit(raw: string | undefined): number {
 	if (!raw) return DEFAULT_SUBSCRIBE_RATE_LIMIT_PER_HOUR;
 	const parsed = Number.parseInt(raw, 10);
@@ -102,7 +88,7 @@ async function enforceSubscribeRateLimit(env: SubscribeRouteEnv, ip: string): Pr
 	const limit = resolveSubscribeRateLimit(env.REMINDER_SUBSCRIBE_RATE_LIMIT_PER_HOUR);
 	if (limit === 0) return;
 
-	const key = subscribeRateLimitKey(ip);
+	const { key, expirationTtl } = hourlyRateWindow('subscribe-rate', ip);
 	const raw = await env.KV.get(key);
 	const parsedCurrent = raw ? Number.parseInt(raw, 10) : 0;
 	const current = Number.isFinite(parsedCurrent) && parsedCurrent >= 0 ? parsedCurrent : 0;
@@ -113,7 +99,7 @@ async function enforceSubscribeRateLimit(env: SubscribeRouteEnv, ip: string): Pr
 		);
 	}
 
-	await env.KV.put(key, String(current + 1), { expirationTtl: secondsUntilNextHour() });
+	await env.KV.put(key, String(current + 1), { expirationTtl });
 }
 
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {

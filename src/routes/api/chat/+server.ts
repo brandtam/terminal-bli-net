@@ -386,7 +386,9 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		throw error(500, 'Admitted provider is not configured');
 	}
 
+	const attempted = new Set<LlmProvider>();
 	const stream = await streamCompletion({
+		onAttempt: (provider) => attempted.add(provider),
 		systemPrompt: chatSession.systemPrompt,
 		messages,
 		providers: admittedProviders,
@@ -405,6 +407,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				if (actual) {
 					return ledger.reconcile(hold.reservationId, actual, now);
 				}
+				if (attempted.has(hold.provider)) {
+					return ledger.reconcile(
+						hold.reservationId,
+						{ provider: hold.provider, usd: hold.reservedUsd },
+						now
+					);
+				}
 				return ledger.release(hold.reservationId, now);
 			})
 		).then(() => undefined);
@@ -421,6 +430,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						console.error('[chat SSE] usage reported for an unreserved provider:', chunk.usage);
 						return;
 					}
+					// Partial output cannot bound what the provider generated after a failure.
+					if (chunk.usage.estimated && attempted.has(hold.provider)) return;
 					const previous = actualByReservation.get(hold.reservationId);
 					actualByReservation.set(hold.reservationId, {
 						provider: chunk.usage.provider,
