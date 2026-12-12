@@ -26,7 +26,8 @@ jobs:
           node scripts/build-wasm.js --rebuild
 
   verify:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 provides Chromium headless shell dependencies for 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
