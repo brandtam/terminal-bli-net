@@ -11,8 +11,11 @@ pnpm start-here
 
 ## First Five Minutes
 
+Use Node 22.22.1, pnpm 11.1.3 and rustup. Install the pinned binding generator once from the repo root. See [ADR 0009](adr/0009-hybrid-rust.md) for browser parity checks.
+
 ```bash
-pnpm install
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 

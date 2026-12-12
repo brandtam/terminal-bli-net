@@ -37,4 +37,5 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium --only-shell
       - run: pnpm test
       - run: pnpm smoke:worker
+      - run: pnpm exec wrangler deploy --dry-run --config workers/reminder-agent/wrangler.jsonc
       - run: pnpm bench:port

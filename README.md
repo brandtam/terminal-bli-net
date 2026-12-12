@@ -118,6 +118,14 @@ Terminal HD stores its filesystem manifest and preferences in localStorage, with
 
 Deployed to Cloudflare Workers (`pnpm deploy-cloudflare`, or Workers Builds on push). Secrets (`ANTHROPIC_API_KEY`, optionally `OPENAI_API_KEY`, `TURNSTILE_SECRET`) are set via `wrangler secret put`. The KV namespace is bound in `wrangler.jsonc` — self-hosters swap in their own id from `wrangler kv namespace create KV`.
 
+### Hybrid build rollout
+
+Install the same Rust toolchain and wasm-bindgen CLI on the build host. Apply Dialer D1 migrations `0009_socket_tickets.sql` and `0010_object_lookup.sql` before routing traffic to the new Worker. Configure a matching `PUBLIC_TURNSTILE_SITE_KEY` and required `TURNSTILE_SECRET` for production chat and registration. Update the companion reminder Worker separately.
+
+Dialer moderation defaults to `hold`. To enable automated review set `DIALER_MODERATION` to `live`, provision `ANTHROPIC_API_KEY` and add it to `secrets.required`. Images and text over 6,000 characters stay hidden pending manual review. Switch all traffic to the new Worker together. It rejects pre-upgrade session digests, including tokens in old exports. Callers sign in once again. Old Workers, including a rollback, can still accept old credentials until those rows expire. Keep prior backups private.
+
+Dialer requires browser WebAssembly for its state machine and image uploads. A browser policy disabling WebAssembly prevents Dialer from launching. The desktop and backup codecs remain usable.
+
 ## Release notes
 
 Release-worthy PRs include one `.changeset/*.md` file. The agent-first workflow is:
@@ -154,9 +162,3 @@ The MIT license below covers the project's **own source code only** — not the 
 ## License
 
 [MIT](LICENSE.md)
-
-### Hybrid build rollout
-
-Install the same Rust toolchain and wasm-bindgen CLI on the build host. Apply Dialer D1 migrations `0009_socket_tickets.sql` and `0010_object_lookup.sql` before routing traffic to the new Worker. Configure a matching `PUBLIC_TURNSTILE_SITE_KEY` and required `TURNSTILE_SECRET` for production chat and registration. Update the companion reminder Worker separately.
-
-Dialer moderation defaults to `hold`. To enable automated review set `DIALER_MODERATION` to `live`, provision `ANTHROPIC_API_KEY` and add it to `secrets.required`. Images and text over 6,000 characters stay hidden pending manual review. Treat old exports from signed-in disks as sensitive until those sessions expire or are revoked.
