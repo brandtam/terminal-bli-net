@@ -117,7 +117,11 @@ Terminal HD stores its filesystem manifest and preferences in localStorage, with
 
 ## Deploy
 
-Deployed to Cloudflare Workers (`pnpm deploy-cloudflare`, or Workers Builds on push). Secrets (`ANTHROPIC_API_KEY`, optionally `OPENAI_API_KEY`, `TURNSTILE_SECRET`) are set via `wrangler secret put`. The KV namespace is bound in `wrangler.jsonc` — self-hosters swap in their own id from `wrangler kv namespace create KV`.
+`pnpm deploy-cloudflare` builds the main Worker, applies all pending remote Dialer D1 migrations without prompting, then deploys the Worker. A build or migration failure stops the command. Use `pnpm deploy-cloudflare:dry` to build and check the bundle without changing D1 or publishing. A failed Worker upload leaves successful migrations in place, so keep migrations compatible with the previous Worker.
+
+For Workers Builds, set the **build command** to `pnpm build` and the **production deploy command** on `main` to `pnpm run deploy-cloudflare:production`. Give the production build token D1 write access. Keep the preview command separate. Plain `wrangler deploy` bypasses the D1 step. PR verification applies SQL only to a local simulator.
+
+Secrets (`ANTHROPIC_API_KEY`, optionally `OPENAI_API_KEY`, `TURNSTILE_SECRET`) are set via `wrangler secret put`. The KV namespace is bound in `wrangler.jsonc` — self-hosters swap in their own id from `wrangler kv namespace create KV`.
 
 ### Hybrid build rollout
 
@@ -125,7 +129,7 @@ Workers Builds needs only the Node and pnpm versions above. Run `pnpm build` the
 
 Before sending traffic to the new main Worker (before merge if main deploys automatically):
 
-1. Apply `0009_dialer_tickets_and_lookup.sql` with `pnpm exec wrangler d1 migrations apply dialer-db --remote`. Wrangler reads the migration directory from the binding. Deploying the Worker alone leaves D1 unchanged.
+1. Confirm the production deploy command above is configured to apply `0009_dialer_tickets_and_lookup.sql`. For a first rollout using a different command, apply it separately with `pnpm exec wrangler d1 migrations apply dialer-db --remote`.
 2. Deploy the companion first with `pnpm exec wrangler deploy --config workers/reminder-agent/wrangler.jsonc`. The service bindings route requests to its deployed version.
 3. Verify that `PUBLIC_TURNSTILE_SITE_KEY` and the required `TURNSTILE_SECRET` form a working pair for chat and registration.
 
