@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { pickPlayableFile, downloadUrl } from './vcr-media';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { pickPlayableFile, downloadUrl, resolvePlayableUrl } from './vcr-media';
 
 describe('pickPlayableFile', () => {
 	it('prefers h.264 over every other format', () => {
@@ -57,5 +57,47 @@ describe('downloadUrl', () => {
 
 	it('leaves a simple name untouched', () => {
 		expect(downloadUrl('Item', 'video.mp4')).toBe('https://archive.org/download/Item/video.mp4');
+	});
+});
+
+describe('resolvePlayableUrl', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	const episode = { id: 'test', title: 'Test', year: 1990, description: '', archiveId: 'Test' };
+
+	it('shares cue and play requests and skips invalid metadata entries', async () => {
+		const fetch = vi.fn().mockResolvedValue(
+			Response.json({
+				files: [
+					null,
+					{ format: 'h.264', name: 7 },
+					{ format: 'h.264', name: '../other.mp4' },
+					{ format: '512Kb MPEG4', name: 'clip.mp4' }
+				]
+			})
+		);
+		vi.stubGlobal('fetch', fetch);
+		const url = 'https://archive.org/download/Test/clip.mp4';
+		expect(await Promise.all([resolvePlayableUrl(episode), resolvePlayableUrl(episode)])).toEqual([
+			url,
+			url
+		]);
+		expect(await resolvePlayableUrl(episode)).toBe(url);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+
+	it('retries failed and malformed responses but caches a valid empty list', async () => {
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(null, { status: 503 }))
+			.mockResolvedValueOnce(Response.json({}))
+			.mockResolvedValueOnce(Response.json({ files: [] }));
+		vi.stubGlobal('fetch', fetch);
+		for (let i = 0; i < 4; i++) {
+			expect(await resolvePlayableUrl({ ...episode, archiveId: 'Empty' })).toBeNull();
+		}
+		expect(fetch).toHaveBeenCalledTimes(3);
 	});
 });

@@ -1,6 +1,7 @@
 import type { TerminalFS } from '$lib/terminalos/filesystem/terminal-fs';
 import type { FsNode } from '$lib/terminalos/filesystem/types';
 import { DOCUMENTS_ID } from '$lib/terminalos/filesystem/well-known-ids';
+import { untitledDocumentName } from '../untitled-document';
 import type { StickyNote } from './types';
 
 /** Default note color (yellow) — the seed and any unparseable file fall back here. */
@@ -17,12 +18,12 @@ export function stickyFromFile(f: Readonly<FsNode> | null | undefined): StickyNo
 	const file = f && f.kind === 'file' ? f : null;
 	const text = file?.bodyRef?.kind === 'inline-text' ? file.bodyRef.text : '';
 	try {
-		const parsed = JSON.parse(text) as { title?: string; body?: string; color?: string };
+		const parsed = JSON.parse(text) as Partial<Record<keyof StickyNote, unknown>> | null;
 		return {
 			id: file?.id ?? '',
-			title: parsed.title ?? '',
-			body: parsed.body ?? '',
-			color: parsed.color ?? DEFAULT_COLOR
+			title: typeof parsed?.title === 'string' ? parsed.title : '',
+			body: typeof parsed?.body === 'string' ? parsed.body : '',
+			color: typeof parsed?.color === 'string' ? parsed.color : DEFAULT_COLOR
 		};
 	} catch {
 		return { id: file?.id ?? '', title: '', body: '', color: DEFAULT_COLOR };
@@ -35,13 +36,7 @@ export function stickyFromFile(f: Readonly<FsNode> | null | undefined): StickyNo
  * reads notes straight from the filesystem, and each open window views its file.
  */
 export async function createStickyNote(fs: TerminalFS): Promise<string> {
-	let name = 'Untitled Note';
-	let suffix = 1;
-	const names = fs.findByApp('stickies').map((f) => f.name);
-	while (names.includes(name)) {
-		suffix++;
-		name = `Untitled Note ${suffix}`;
-	}
+	const name = untitledDocumentName(fs, 'Untitled Note');
 	const data = JSON.stringify({ title: '', body: '', color: DEFAULT_COLOR });
 	const result = await fs.createFile(DOCUMENTS_ID, name, {
 		appId: 'stickies',

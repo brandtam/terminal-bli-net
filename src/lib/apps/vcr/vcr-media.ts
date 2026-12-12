@@ -5,8 +5,7 @@ import type { VCREpisode } from './vcr-data';
  *
  * Order is the priority we pick in: h.264 first because it's the full-quality
  * original mp4 (best picture). The MPEG4 transcodes are smaller and start a
- * little faster, then Ogg as a last resort. Anything not in this list
- * (MPEG2, subtitles, thumbnails) is not browser-playable.
+ * little faster, then Ogg as a last resort.
  */
 const PLAYABLE_FORMATS = [
 	'h.264',
@@ -24,7 +23,13 @@ type ArchiveFile = { name: string; format: string };
  */
 export function pickPlayableFile(files: ArchiveFile[]): string | null {
 	for (const format of PLAYABLE_FORMATS) {
-		const match = files.find((f) => f.format === format);
+		const match = files.find(
+			(f) =>
+				f?.format === format &&
+				typeof f.name === 'string' &&
+				f.name.length > 0 &&
+				!f.name.split('/').some((part) => part === '.' || part === '..')
+		);
 		if (match) return match.name;
 	}
 	return null;
@@ -44,43 +49,32 @@ export function downloadUrl(archiveId: string, fileName: string): string {
 	return `https://archive.org/download/${archiveId}/${encoded}`;
 }
 
-// Cache resolved URLs (and misses, as null) by archiveId so repeat plays
-// don't refetch the metadata.
-const urlCache = new Map<string, string | null>();
+// Cue and PLAY can overlap. Share their lookup and retain valid misses.
+const urlCache = new Map<string, Promise<string | null>>();
 
-/**
- * Resolve a native-playable media URL for an episode, or null if none exists.
- *
- * - If the episode already points at an .mp4 file, use it directly.
- * - Otherwise fetch the archive.org metadata and pick the best playable file.
- * - Any fetch/parse failure resolves to null (caller falls back to the iframe).
- */
+async function lookupPlayableUrl(archiveId: string): Promise<string | null> {
+	const res = await fetch(`https://archive.org/metadata/${archiveId}`);
+	if (!res.ok) throw new Error('Archive metadata unavailable');
+	const json = (await res.json()) as { files?: unknown } | null;
+	if (!Array.isArray(json?.files)) throw new Error('Missing archive file list');
+	const name = pickPlayableFile(json.files);
+	return name ? downloadUrl(archiveId, name) : null;
+}
+
+/** Return null for iframe fallback. Failed requests can be retried on the next PLAY. */
 export async function resolvePlayableUrl(episode: VCREpisode): Promise<string | null> {
-	if (episode.archiveFile && episode.archiveFile.toLowerCase().endsWith('.mp4')) {
-		return downloadUrl(episode.archiveId, episode.archiveFile);
+	const { archiveId, archiveFile } = episode;
+	if (archiveFile?.toLowerCase().endsWith('.mp4')) {
+		return downloadUrl(archiveId, archiveFile);
 	}
 
-	if (urlCache.has(episode.archiveId)) {
-		return urlCache.get(episode.archiveId) ?? null;
+	let lookup = urlCache.get(archiveId);
+	if (!lookup) {
+		lookup = lookupPlayableUrl(archiveId).catch(() => {
+			urlCache.delete(archiveId);
+			return null;
+		});
+		urlCache.set(archiveId, lookup);
 	}
-
-	let resolved: string | null = null;
-	// Only cache a trusted result — a 2xx with a valid body (even a `null` "no
-	// playable file"). Transient failures aren't cached, so the next PLAY retries.
-	let cacheable = false;
-	try {
-		const res = await fetch(`https://archive.org/metadata/${episode.archiveId}`);
-		if (res.ok) {
-			const json: { files?: ArchiveFile[] } = await res.json();
-			const files: ArchiveFile[] = Array.isArray(json?.files) ? json.files : [];
-			const name = pickPlayableFile(files);
-			resolved = name ? downloadUrl(episode.archiveId, name) : null;
-			cacheable = true;
-		}
-	} catch {
-		// transient — leave resolved=null, cacheable=false so the next PLAY retries
-	}
-
-	if (cacheable) urlCache.set(episode.archiveId, resolved);
-	return resolved;
+	return lookup;
 }

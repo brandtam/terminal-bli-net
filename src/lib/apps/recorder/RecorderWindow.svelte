@@ -16,36 +16,28 @@
 	const MAX_DURATION = 30;
 
 	let stream = $state<MediaStream | null>(null);
-	let recorder = $state<MediaRecorder | null>(null);
+	let recorder: MediaRecorder | null = null;
 	let isRecording = $state(false);
 	let elapsed = $state(0);
 	let recordings = $state<FsFile[]>([]);
 	let playbackUrl = $state<string | null>(null);
 	let playingId = $state<string | null>(null);
 	let error = $state<string | null>(null);
-	let chunks: Blob[] = [];
+	let playbackRequest = 0;
 	let timerInterval: ReturnType<typeof setInterval> | null = null;
-	// Object URLs leak unless revoked. Track the live one so we can free it
-	// before replacing playbackUrl. Legacy data: URLs are not tracked here.
 	let currentObjectUrl: string | null = null;
 
-	function setPlayback(url: string, id: string | null, isObjectUrl: boolean) {
-		if (currentObjectUrl) {
-			URL.revokeObjectURL(currentObjectUrl);
-			currentObjectUrl = null;
-		}
-		playbackUrl = url;
+	function setPlayback(source: Blob | string | null, id: string | null) {
+		if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+		// Legacy inline clips already have a data URL.
+		currentObjectUrl = source instanceof Blob ? URL.createObjectURL(source) : null;
+		playbackUrl = typeof source === 'string' ? source : currentObjectUrl;
 		playingId = id;
-		if (isObjectUrl) currentObjectUrl = url;
 	}
 
 	function clearPlayback() {
-		if (currentObjectUrl) {
-			URL.revokeObjectURL(currentObjectUrl);
-			currentObjectUrl = null;
-		}
-		playbackUrl = null;
-		playingId = null;
+		playbackRequest++;
+		setPlayback(null, null);
 	}
 
 	function refreshRecordings() {
@@ -81,27 +73,28 @@
 		}
 	}
 
-	async function saveClip(blob: Blob) {
+	async function saveClip(blob: Blob, duration: number, request: number) {
 		const bytes = await blob.arrayBuffer();
 		let clipNumber = recordings.length + 1;
-		let name = `Clip ${clipNumber} (${elapsed}s).webm`;
+		let name = `Clip ${clipNumber} (${duration}s).webm`;
 		while (fs.exists(RECORDINGS_ID, name)) {
 			clipNumber++;
-			name = `Clip ${clipNumber} (${elapsed}s).webm`;
+			name = `Clip ${clipNumber} (${duration}s).webm`;
 		}
 		const result = await fs.createBlobFile(RECORDINGS_ID, name, bytes, {
 			// Recorder is the creator; the system Player is the handler that
 			// opens the clip — so it stays playable even if Recorder (a store
-			// app) is uninstalled. The Player itself lands in the next slice.
+			// app) is uninstalled.
 			appId: 'recorder',
 			opensWith: 'player',
 			fileType: 'recording',
 			contentType: blob.type
 		});
 		if (result.ok) {
+			if (disposed) return;
 			refreshRecordings();
 			// Reuse the blob we already have rather than reading back from disk.
-			setPlayback(URL.createObjectURL(blob), result.value.id, true);
+			if (request === playbackRequest) setPlayback(blob, result.value.id);
 		} else if (result.error.code === 'duplicate_name') {
 			error = 'A recording with that name already exists.';
 		} else {
@@ -113,7 +106,8 @@
 	function startRecording() {
 		if (!stream) return;
 
-		chunks = [];
+		const chunks: Blob[] = [];
+		let duration = 0;
 		try {
 			recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
 		} catch {
@@ -125,12 +119,15 @@
 			}
 		}
 
-		recorder.ondataavailable = (e) => {
+		const session = recorder;
+		session.ondataavailable = (e) => {
 			if (e.data.size > 0) chunks.push(e.data);
 		};
 
-		recorder.onstop = async () => {
-			const blob = new Blob(chunks, { type: recorder?.mimeType || 'video/webm' });
+		session.onstop = async () => {
+			const blob = new Blob(chunks, { type: session.mimeType || 'video/webm' });
+			chunks.length = 0;
+			if (recorder === session) recorder = null;
 			// Capacity guard: if writing this clip would push the browser's storage
 			// estimate over the warning line, let the user decide before the bytes
 			// hit disk. An actual quota failure still lands in saveClip's error path.
@@ -141,22 +138,27 @@
 					body: 'Saving this clip will nearly fill Terminal HD. Delete old recordings or empty the Trash to free up space, or save it anyway.',
 					buttons: [
 						{ label: 'Discard Clip' },
-						{ label: 'Save Anyway', primary: true, action: () => void saveClip(blob) }
+						{
+							label: 'Save Anyway',
+							primary: true,
+							action: () => void saveClip(blob, duration, request)
+						}
 					]
 				});
 				return;
 			}
-			await saveClip(blob);
+			await saveClip(blob, duration, request);
 		};
 
-		recorder.start(100);
+		session.start(100);
 		isRecording = true;
 		recorderState.recording = true;
 		elapsed = 0;
 		clearPlayback();
+		const request = playbackRequest;
 
 		timerInterval = setInterval(() => {
-			elapsed++;
+			elapsed = ++duration;
 			if (elapsed >= MAX_DURATION) {
 				stopRecording();
 			}
@@ -186,18 +188,20 @@
 	}
 
 	async function playRecording(rec: FsFile) {
+		const request = ++playbackRequest;
 		if (rec.bodyRef?.kind === 'inline-text') {
 			// Legacy base64 data URL — plays as-is.
-			setPlayback(rec.bodyRef.text, rec.id, false);
+			setPlayback(rec.bodyRef.text, rec.id);
 			return;
 		}
 		if (rec.bodyRef?.kind === 'indexeddb-blob') {
 			const res = await fs.readBody(rec.bodyRef.bodyId);
+			if (disposed || request !== playbackRequest) return;
 			if (res.ok) {
 				const blob = new Blob([res.value], {
 					type: rec.bodyRef.contentType || 'video/webm'
 				});
-				setPlayback(URL.createObjectURL(blob), rec.id, true);
+				setPlayback(blob, rec.id);
 			} else {
 				error = 'This recording data is missing and cannot be played.';
 			}
@@ -207,10 +211,7 @@
 	function cleanup() {
 		disposed = true;
 		stopRecording();
-		if (currentObjectUrl) {
-			URL.revokeObjectURL(currentObjectUrl);
-			currentObjectUrl = null;
-		}
+		clearPlayback();
 		if (stream) {
 			stream.getTracks().forEach((t) => t.stop());
 			stream = null;
