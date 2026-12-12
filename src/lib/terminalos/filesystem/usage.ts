@@ -15,12 +15,13 @@ export function computeDiskUsage(nodes: Map<NodeId, FsNode>, blobBytes: number):
 	let folderCount = 0;
 	let aliasCount = 0;
 	let inlineTextBytes = 0;
+	const encoder = new TextEncoder();
 
 	for (const node of nodes.values()) {
 		if (node.kind === 'file') {
 			fileCount++;
 			if (node.bodyRef?.kind === 'inline-text') {
-				inlineTextBytes += new TextEncoder().encode(node.bodyRef.text).byteLength;
+				inlineTextBytes += encoder.encode(node.bodyRef.text).byteLength;
 			}
 		} else if (node.kind === 'folder') {
 			folderCount++;

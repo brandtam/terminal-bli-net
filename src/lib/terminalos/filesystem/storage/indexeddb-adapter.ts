@@ -149,13 +149,8 @@ export class IndexedDBBodyStore implements BodyStore {
 
 	async read(bodyId: BodyId): Promise<ArrayBuffer | null> {
 		const db = await this.getDB();
-		return new Promise((resolve, reject) => {
-			const tx = db.transaction(STORE_NAME, 'readonly');
-			const store = tx.objectStore(STORE_NAME);
-			const request = store.get(bodyId);
-			request.onsuccess = () => resolve(request.result ?? null);
-			request.onerror = () => reject(request.error);
-		});
+		const store = db.transaction(STORE_NAME).objectStore(STORE_NAME);
+		return (await result(store.get(bodyId))) ?? null;
 	}
 
 	private async changeBody(bodyId: BodyId, data: ArrayBuffer | null): Promise<void> {
@@ -186,15 +181,9 @@ export class IndexedDBBodyStore implements BodyStore {
 
 	async listBodyIds(): Promise<BodyId[]> {
 		const db = await this.getDB();
-		return new Promise((resolve, reject) => {
-			const tx = db.transaction(STORE_NAME, 'readonly');
-			const store = tx.objectStore(STORE_NAME);
-			const request = store.getAllKeys();
-			request.onsuccess = () => {
-				resolve(request.result.filter((key): key is BodyId => typeof key === 'string'));
-			};
-			request.onerror = () => reject(request.error);
-		});
+		const store = db.transaction(STORE_NAME).objectStore(STORE_NAME);
+		const keys = await result(store.getAllKeys());
+		return keys.filter((key): key is BodyId => typeof key === 'string');
 	}
 
 	async clear(): Promise<void> {

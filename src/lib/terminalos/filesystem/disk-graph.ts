@@ -1,4 +1,4 @@
-import type { FsNode } from './types';
+import type { FsFolder, FsNode } from './types';
 import {
 	ROOT_ID,
 	APPLICATIONS_ID,
@@ -12,6 +12,19 @@ import {
 
 export const VOLUME_ID = 'volume_terminal_hd';
 const roots = [APPLICATIONS_ID, DOCUMENTS_ID, DESKTOP_ID, SYSTEM_ID, RECORDINGS_ID, TRASH_ID];
+
+export function appDataFolder(volumeId: string, now: number): FsFolder {
+	return {
+		id: APPDATA_ID,
+		volumeId,
+		kind: 'folder',
+		parentId: SYSTEM_ID,
+		name: 'AppData',
+		flags: { system: true, protected: true },
+		createdAt: now,
+		updatedAt: now
+	};
+}
 
 // A pure, iterative walk. Mark completed paths so even deep inputs take linear time.
 export function diskGraphError(

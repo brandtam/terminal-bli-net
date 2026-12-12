@@ -9,9 +9,9 @@ export function derivePath(nodeId: NodeId, nodes: Map<NodeId, FsNode>): string {
 	let current = nodes.get(nodeId);
 
 	while (current) {
-		parts.unshift(current.name);
+		parts.push(current.name);
 		current = current.parentId ? nodes.get(current.parentId) : undefined;
 	}
 
-	return parts.join('/');
+	return parts.reverse().join('/');
 }

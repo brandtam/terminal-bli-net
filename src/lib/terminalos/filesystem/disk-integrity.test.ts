@@ -340,3 +340,64 @@ it('refreshes a stale backup exporter before retry even without broadcasts', asy
 		reader.destroy();
 	}
 });
+
+it('copies, deletes and empties deeply nested folders without recursion', async () => {
+	const fs = TerminalFS.createCleanDisk();
+	const backup = await fs.exportBackup();
+	if (!backup.ok) throw Error();
+	const depth = 10000;
+	for (let i = 0; i < depth; i++) {
+		backup.value.nodes.push({
+			id: String(i),
+			volumeId: backup.value.disk.id,
+			kind: 'folder',
+			parentId: i === 0 ? DOCUMENTS_ID : String(i - 1),
+			name: String(i),
+			createdAt: 0,
+			updatedAt: 0
+		});
+	}
+	expect((await fs.restoreBackup(backup.value)).ok).toBe(true);
+	const copy = fs.duplicate('0');
+	await fs.flushPersist();
+	const result = await copy;
+	if (!result.ok) throw Error();
+	const last = Array.from(fs.getAllNodes().values()).at(-1)!;
+	expect(last.name).toBe(String(depth - 1));
+	expect(last.id).not.toBe(last.name);
+	const path = await fs.getPath(last.id);
+	if (!path.ok) throw Error();
+	expect(path.value.split('/')).toEqual([
+		'Terminal HD',
+		'Documents',
+		'0 copy',
+		...Array.from({ length: depth - 1 }, (_, i) => String(i + 1))
+	]);
+
+	expect((await fs.deleteNode('0')).ok).toBe(true);
+	expect(fs.peekNode(String(depth - 1))).toBeUndefined();
+	expect(fs.peekNode(last.id)).toBeDefined();
+	const undo = fs.undoLast();
+	await fs.flushPersist();
+	expect((await undo).ok).toBe(true);
+	const trash = fs.trash(result.value.id);
+	expect(await fs.emptyTrash()).toEqual({ ok: true, value: { deletedCount: depth } });
+	expect((await trash).ok).toBe(true);
+	expect(fs.peekNode(last.id)).toBeUndefined();
+	expect(fs.peekNode(String(depth - 1))).toBeDefined();
+});
+
+it('skips case-insensitive copy name conflicts within a pending batch', async () => {
+	const fs = TerminalFS.createCleanDisk();
+	const file = fs.createTextFile(DOCUMENTS_ID, 'Memo', '');
+	const conflict = fs.createFolder(DOCUMENTS_ID, 'MEMO COPY');
+	await fs.flushPersist();
+	const result = await file;
+	if (!result.ok) throw Error();
+	expect((await conflict).ok).toBe(true);
+	const second = fs.duplicate(result.value.id);
+	const third = fs.duplicate(result.value.id);
+	await fs.flushPersist();
+	expect(await second).toMatchObject({ ok: true, value: { name: 'Memo copy 2' } });
+	expect(await third).toMatchObject({ ok: true, value: { name: 'Memo copy 3' } });
+});

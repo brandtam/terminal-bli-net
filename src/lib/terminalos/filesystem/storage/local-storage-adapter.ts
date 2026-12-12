@@ -1,8 +1,8 @@
 import type { ManifestStore } from './storage-types';
 import type { TerminalVolume, FsNode, FsResult } from '../types';
 import { fsNodeSchema, terminalVolumeSchema } from '../schemas';
-import { diskGraphError } from '../disk-graph';
-import { ROOT_ID, SYSTEM_ID, APPDATA_ID } from '../well-known-ids';
+import { appDataFolder, diskGraphError } from '../disk-graph';
+import { ROOT_ID, APPDATA_ID } from '../well-known-ids';
 import { ok, fail } from '../errors';
 import { generateUniqueId } from '../names';
 import { z } from 'zod/mini';
@@ -41,17 +41,7 @@ export class LocalStorageManifestStore implements ManifestStore {
 			!disk.nodes.some((n) => n.id === APPDATA_ID) &&
 			disk.nodes.some((n) => n.parentId === APPDATA_ID && n.kind === 'folder')
 		) {
-			const now = Date.now();
-			disk.nodes.push({
-				id: APPDATA_ID,
-				volumeId: disk.volume.id,
-				kind: 'folder',
-				parentId: SYSTEM_ID,
-				name: 'AppData',
-				flags: { system: true, protected: true },
-				createdAt: now,
-				updatedAt: now
-			});
+			disk.nodes.push(appDataFolder(disk.volume.id, Date.now()));
 		}
 		const error = diskGraphError(disk.volume.id, disk.nodes);
 		if (error || disk.volume.rootNodeId !== ROOT_ID)
