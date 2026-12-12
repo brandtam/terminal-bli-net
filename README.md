@@ -59,36 +59,24 @@ pnpm lint
 pnpm build
 ```
 
-Before merging a release-worthy PR, use the agent skill:
-
-```text
-$write-change-set
-```
-
-When enough PRs have merged and you are ready to release:
-
-```text
-$prepare-release
-```
-
-Codex skills use `$skill-name`, not slash commands.
+Use `pnpm changeset:add` for a release-worthy PR. See [the release workflow](#release) for staging, release PRs and tags.
 
 ## Useful commands
 
-| Task                        | Command                               |
-| --------------------------- | ------------------------------------- |
-| Project orientation         | `pnpm start-here`                     |
-| Start dev server            | `pnpm dev`                            |
-| Type and Svelte checks      | `pnpm check`                          |
-| Unit tests                  | `pnpm test:unit`                      |
-| Browser tests               | `pnpm test`                           |
-| Lint and format check       | `pnpm lint`                           |
-| Production build            | `pnpm build`                          |
-| Preview pending change sets | `pnpm changeset:status`               |
-| Validate current PR note    | `pnpm changeset:check-pr`             |
-| Preview release mutation    | `pnpm changeset:version -- --dry-run` |
-| Consume change sets         | `pnpm changeset:version -- --yes`     |
-| Cloudflare deploy           | `pnpm deploy-cloudflare`              |
+| Task                        | Command                      |
+| --------------------------- | ---------------------------- |
+| Project orientation         | `pnpm start-here`            |
+| Start dev server            | `pnpm dev`                   |
+| Type and Svelte checks      | `pnpm check`                 |
+| Unit tests                  | `pnpm test:unit`             |
+| Browser tests               | `pnpm test`                  |
+| Lint and format check       | `pnpm lint`                  |
+| Production build            | `pnpm build`                 |
+| Preview pending change sets | `pnpm changeset:status`      |
+| Validate current PR note    | `pnpm changeset:check-pr`    |
+| Preview release PR          | `pnpm release`               |
+| Preview production tag      | `pnpm release:tag`           |
+| Check Worker bundle locally | `pnpm deploy-cloudflare:dry` |
 
 ## Write an app
 
@@ -115,56 +103,21 @@ The short version:
 
 Terminal HD stores its filesystem manifest and preferences in localStorage, with binary file bodies in IndexedDB. Clearing browser site data removes both; use the in-OS backup/restore flow before clearing storage.
 
-## Deploy
+## Release
 
-`pnpm deploy-cloudflare` builds the main Worker, applies all pending remote Dialer D1 migrations without prompting, then deploys the Worker. A build or migration failure stops the command. Use `pnpm deploy-cloudflare:dry` to build and check the bundle without changing D1 or publishing. A failed Worker upload leaves successful migrations in place, so keep migrations compatible with the previous Worker.
+Merging to `main` deploys staging through GitHub Actions. From clean, updated `main`, use `pnpm release` to preview the version and changelog, then `pnpm release --yes` to open the release PR. Review and merge it, update local `main` again and verify staging. Run `pnpm release:tag` to preview the tag. **`pnpm release:tag --yes` pushes the annotated version tag and starts production deployment.**
 
-For Workers Builds, set the **build command** to `pnpm build` and the **production deploy command** on `main` to `pnpm run deploy-cloudflare:production`. Give the production build token D1 write access. Keep the preview command separate. Plain `wrangler deploy` bypasses the D1 step. PR verification applies SQL only to a local simulator.
+[Deploy Terminal](.github/workflows/deploy.yml) verifies the commit, deploys the companion ledger Worker, applies pending Dialer D1 migrations, deploys the web Worker and checks the live build and catalog. A successful production run publishes the GitHub Release from the tagged changelog. The [release guide](docs/changesets.md) covers first-time setup, credentials and recovery.
 
-Secrets (`ANTHROPIC_API_KEY`, optionally `OPENAI_API_KEY`, `TURNSTILE_SECRET`) are set via `wrangler secret put`. The KV namespace is bound in `wrangler.jsonc` — self-hosters swap in their own id from `wrangler kv namespace create KV`.
+**Before merging the pipeline**, disable automatic Cloudflare production builds for `main` and provision both GitHub environments. Keeping a second deploy path can bypass the tag and database migrations. Keep previews separate. For local testing use `pnpm build && pnpm preview`.
 
 ### Hybrid build rollout
 
-Workers Builds needs only the Node and pnpm versions above. Run `pnpm build` then `pnpm preview` to exercise the packaged Worker locally with remote bindings disabled.
-
-Before sending traffic to the new main Worker (before merge if main deploys automatically):
-
-1. Confirm the production deploy command above is configured to apply `0009_dialer_tickets_and_lookup.sql`. For a first rollout using a different command, apply it separately with `pnpm exec wrangler d1 migrations apply dialer-db --remote`.
-2. Deploy the companion first with `pnpm exec wrangler deploy --config workers/reminder-agent/wrangler.jsonc`. The service bindings route requests to its deployed version.
-3. Verify that `PUBLIC_TURNSTILE_SITE_KEY` and the required `TURNSTILE_SECRET` form a working pair for chat and registration.
-
-Keep new Dialer schema changes in one migration per PR. Leave released migrations intact. The combined 0009 uses a fresh filename and accepts databases with either draft migration already applied.
+Keep new Dialer schema changes in one migration per PR. Leave released migrations intact. Migration 0009 accepts databases with either draft migration already applied. Verify the Turnstile key pair in each environment.
 
 Dialer moderation defaults to `hold`. To enable automated review set `DIALER_MODERATION` to `live`, provision `ANTHROPIC_API_KEY` and add it to `secrets.required`. Images and text over 6,000 characters stay hidden pending manual review. Switch all traffic to the new Worker together. It rejects pre-upgrade session digests, including tokens in old exports. Callers sign in once again. Old Workers, including a rollback, can still accept old credentials until those rows expire. Keep prior backups private.
 
 Dialer requires browser WebAssembly for its state machine and image uploads. A browser policy disabling WebAssembly prevents Dialer from launching. The desktop and backup codecs remain usable.
-
-## Release notes
-
-Release-worthy PRs include one `.changeset/*.md` file. The agent-first workflow is:
-
-```text
-$write-change-set
-```
-
-For manual validation, preview pending release notes with:
-
-```bash
-pnpm changeset:status
-```
-
-For release-worthy PRs, validate the branch-local changeset with
-`pnpm changeset:check-pr`.
-
-When preparing a release, use:
-
-```text
-$prepare-release
-```
-
-For manual release preparation, run `pnpm changeset:version -- --dry-run`, then
-`pnpm changeset:version -- --yes` from a clean working tree. Consumed changesets
-are archived under `.changeset/released/<version>/`.
 
 ## Disclaimer
 

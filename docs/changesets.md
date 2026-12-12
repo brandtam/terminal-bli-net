@@ -1,13 +1,6 @@
 # Changeset and Release Process
 
-Terminal uses a custom changeset workflow for release notes and versioning.
-It follows the same core idea as common changeset tools: each release-worthy PR
-carries a small markdown file that describes the final user-facing change and its
-SemVer impact. The difference is that Terminal archives consumed changesets under
-`.changeset/released/<version>/` instead of deleting them.
-
-For the full architecture and skill workflow, see
-[`docs/changeset-architecture.html`](./changeset-architecture.html).
+Terminal uses the shared release kit. Its four scripts under `scripts/` and `scripts/lib/` stay identical to the kit assets. The kit ends at the annotated tag. GitHub Actions owns staging, production and GitHub Releases.
 
 ## Why This Exists
 
@@ -29,8 +22,8 @@ trying to understand what changed between releases. Terminal needs both:
     1.1.0/
       previous-feature.md      # archived release note
 CHANGELOG.md                   # generated and edited public ledger
-scripts/changesets.js          # CLI entry point
-scripts/lib/changesets.js      # parser, validator, versioning, changelog writer
+scripts/changesets.mjs          # CLI entry point
+scripts/lib/changesets.mjs      # parser, validator, versioning, changelog writer
 ```
 
 ## PR Author Workflow
@@ -68,8 +61,7 @@ Reviewers should check:
 - Storage, backup, restore, document routing, or app/add-on contract changes also
   update docs and in-app copy where needed.
 
-Missing changesets are fine for internal-only work, but the PR should say why the
-change type is `none`.
+For internal-only work explain the omission and apply the `skip-changeset` label. The changeset check reads live labels. The normal verification job still validates all pending notes.
 
 For PRs marked `major`, `minor`, or `patch`, use:
 
@@ -87,94 +79,27 @@ point it at the right base ref) before calling `check-pr`.
 
 ## Release Maintainer Workflow
 
-Agent workflow:
+1. Merge feature PRs. Each push to main runs verification and deploys staging. Check staging before preparing the release.
+2. From clean main matching origin/main, run `pnpm release`. Review all pending notes and the highest SemVer bump. Run `pnpm release --yes` to open `release/vX.Y.Z` with the version bump, changelog and archived changesets. GitHub CLI needs push, PR and label access. This PR carries `skip-changeset` because it consumes the notes.
+3. Review and merge the release PR. Switch back to main, pull with `git pull --ff-only` and confirm staging passed for that commit. If more changesets landed, prepare the next release PR before tagging.
+4. Run `pnpm release:tag` for a dry run. Check the commit and version. **`pnpm release:tag --yes` pushes the annotated tag and starts production.** Never move a published tag.
 
-```text
-$prepare-release
-```
+Deploy Terminal reuses the full verification workflow. A tag must be annotated, match the package version, point to main history and have an archived release with no pending notes. Each environment serializes deployments. The companion goes first so the spend ledger is ready before the web Worker uses it. Wrangler applies pending D1 SQL before deploying the web Worker. The live check compares the built SvelteKit version with `/_app/version.json` and checks the catalog at `/api/data`. Only a successful production deploy publishes the matching changelog section, in a separate job with write access and no Cloudflare credentials.
 
-Preview the pending release:
+## Deployment setup
 
-```bash
-pnpm changeset:version -- --dry-run
-```
+Complete these steps before merging the pipeline.
 
-If the preview is correct, consume changesets from a clean working tree:
+- Turn off any Workers Builds production deployment on main, including any separate companion deployment. Keep branch previews isolated from production data. Direct Wrangler deployments bypass the release checks.
+- Create GitHub environments `staging` (main branch only) and `production` (version tags only). Protect `v*` tags against unauthorized creation, updates and deletion. Require the `changeset present` check on PRs.
+- In each environment set secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Scope the token to the target account and resources for both Worker deployments, bindings and D1 migrations. Use separate credentials. Keep Worker runtime secrets in Cloudflare.
+- Production uses the checked-in Wrangler configs, `dialer-db`, `dialer-files` and `https://terminal.bli.net`. Provision the staging D1 database `dialer-db-staging`, R2 bucket `dialer-files-staging` and a separate KV namespace. Staging uses `terminal-bli-net-staging` and `terminal-reminder-agent-staging` with their own Durable Objects. The companion is service-only.
+- Set staging environment variables `STAGING_D1_ID`, `STAGING_KV_ID`, `STAGING_ORIGIN` (the staging Worker's public HTTPS origin without a trailing slash), `STAGING_TURNSTILE_SITE_KEY` and `STAGING_EMAIL_RECIPIENT` (one approved test mailbox). Staging reminder links and the catalog point to staging. Email delivery is restricted to the test address.
+- Provision a distinct `EMAIL_SECRET` on each companion. On each web Worker configure `TURNSTILE_SECRET` matching its public key and hostname, plus provider keys for chat. Verify Turnstile and check reminder sender authorization separately. Never copy production sessions, databases or secrets into staging.
 
-```bash
-pnpm changeset:version -- --yes
-```
+## Recovery
 
-This command:
-
-1. Reads pending `.changeset/*.md` files.
-2. Validates frontmatter and summaries.
-3. Computes the highest SemVer bump.
-4. Prepends a generated entry to `CHANGELOG.md`.
-5. Updates `package.json`.
-6. Moves consumed changesets to `.changeset/released/<version>/`.
-
-Review the generated changelog before committing. It is acceptable to edit
-wording and grouping after generation, but keep the archived changesets as the
-source notes that produced the release.
-
-Steps 4–6 are not a single atomic operation. The clean-working-tree requirement
-is the recovery mechanism: if any step fails partway, the only changes on disk
-are the ones this command just made, so
-
-```bash
-git checkout -- CHANGELOG.md package.json .changeset
-git clean -fd .changeset/released
-```
-
-restores the pre-release state. Run the command again once the cause is fixed.
-This is also why you must not re-run `--yes` after a partial failure without
-resetting first — a second run would consume the same changesets again and
-duplicate the changelog entry.
-
-## Tags and GitHub Releases
-
-After the release commit lands and production deployment is verified:
-
-```bash
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git push origin vX.Y.Z
-```
-
-Create a GitHub Release from that tag. Use the matching `CHANGELOG.md` section as
-the release body, then add screenshots, migration notes, or operational context
-when that helps users.
-
-Do not move published release tags. If a release is wrong, ship a new patch
-version.
-
-## Automation, Agents, and GitHub Actions
-
-No GitHub Action is required for the initial workflow. The source of truth is the
-repo-local CLI plus the committed files:
-
-- `pnpm changeset:check-pr` for release-worthy PRs.
-- `pnpm changeset:version -- --dry-run` before release.
-- `pnpm changeset:version -- --yes` to consume pending changesets.
-- `.changeset/released/<version>/` for archived release-intent files.
-
-Agents should follow `AGENTS.md`, this document, `.changeset/README.md`, and the
-installed `$write-change-set` / `$prepare-release` skills.
-Every release-worthy user-facing, app-author-facing, storage, deploy, or public
-documentation change should include exactly one updated changeset for the final
-state of the PR.
-
-Optional automation can be added later:
-
-- A PR workflow that runs `pnpm changeset:check-pr` when the change type is not
-  `None`.
-- A release workflow that reads the current `package.json` version, extracts the
-  matching `CHANGELOG.md` section, and creates a GitHub Release.
-- A deploy-aware release workflow that waits for Cloudflare production
-  verification before tagging or publishing a release.
-
-Keep these optional until they reduce real maintainer work. The manual workflow
-is deliberately complete without them.
+Check the failed Actions step before retrying. An earlier successful Worker deployment or D1 migration remains applied. Keep SQL additive and compatible with the previous Worker. Re-run failed jobs for the same commit after resolving an infrastructure issue. Existing GitHub Releases are skipped. Fix application or schema issues through a new patch release. Avoid rolling back to a Worker that accepts legacy portable login tokens.
 
 ## Changeset Format
 
@@ -182,7 +107,7 @@ is deliberately complete without them.
 ---
 type: minor
 category: Added
-link: #123
+issue: #123
 ---
 
 Add folder-addressable Finder windows
@@ -191,7 +116,7 @@ Add folder-addressable Finder windows
 - Existing Finder and Trash window ids remain compatible with saved layouts.
 ```
 
-The first body line becomes the bold changelog summary. Remaining lines are kept
+The first body line becomes the changelog summary. Remaining lines are kept
 as details.
 
 ## SemVer Policy
@@ -236,7 +161,6 @@ Preferred sections:
 - `Fixed`
 - `Security`
 - `Migration Notes`
-- `App Author Notes`
 - `Known Issues`
 - `Upgrade Notes`
 

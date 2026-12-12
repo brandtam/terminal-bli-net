@@ -16,7 +16,7 @@ Dialer trunk line: the first app-owned server side (ADR 0008)
 Self-hosters redeploying this version need new Cloudflare resources and one config change:
 
 1. `wrangler d1 create dialer-db` — paste the returned id into `d1_databases[].database_id` in `wrangler.jsonc`.
-2. `wrangler d1 migrations apply dialer-db --remote` (and `--local` for dev).
+2. Use `wrangler d1 migrations apply dialer-db --local` for development. The deployment workflow applies remote migrations.
 3. `wrangler r2 bucket create dialer-files`.
-4. The SvelteKit adapter now builds against `wrangler.adapter.jsonc`; deploys keep using `wrangler.jsonc`, whose `main` is `src/worker/index.ts`. No action if you deploy with `pnpm exec wrangler deploy` after `pnpm build`.
-5. Full-stack local dev (Durable Objects + cron) is `pnpm build && wrangler dev --test-scheduled`; plain `pnpm dev` serves the site with `/api/dialer/*` answering 503 (LOCAL MODE).
+4. The SvelteKit adapter now builds against `wrangler.adapter.jsonc`; deploys keep using `wrangler.jsonc`, whose `main` is `src/worker/index.ts`.
+5. Full-stack local dev (Durable Objects + cron) is `pnpm build && wrangler dev --test-scheduled`; plain `pnpm dev` emulates KV, D1 and R2 but cannot host the board Durable Object.

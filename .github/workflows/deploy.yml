@@ -1,0 +1,96 @@
+name: Deploy Terminal
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}
+    concurrency:
+      group: terminal-deploy-${{ github.ref_type }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          check-latest: true
+      - name: Check release identity before accessing credentials
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$(git cat-file -t "$GITHUB_REF")" = tag
+            git merge-base --is-ancestor HEAD origin/main
+            version=$(node -p 'require("./package.json").version')
+            test "v$version" = "$GITHUB_REF_NAME"
+            test -d ".changeset/released/$version"
+            grep -Fq "## $version - " CHANGELOG.md
+          else
+            test "$GITHUB_REF" = refs/heads/main
+            test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          fi
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Deploy ledger, apply pending D1 migrations and deploy Terminal
+        env:
+          DEPLOY_TARGET: ${{ github.ref_type == 'tag' && 'production' || 'staging' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_D1_ID: ${{ vars.STAGING_D1_ID }}
+          STAGING_KV_ID: ${{ vars.STAGING_KV_ID }}
+          STAGING_ORIGIN: ${{ vars.STAGING_ORIGIN }}
+          STAGING_TURNSTILE_SITE_KEY: ${{ vars.STAGING_TURNSTILE_SITE_KEY }}
+          STAGING_EMAIL_RECIPIENT: ${{ vars.STAGING_EMAIL_RECIPIENT }}
+        run: pnpm run deploy:ci
+      - name: Confirm the deployed build and public catalog
+        env:
+          STAGING_ORIGIN: ${{ vars.STAGING_ORIGIN }}
+        run: |
+          set -euo pipefail
+          origin=https://terminal.bli.net
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then origin="$STAGING_ORIGIN"; fi
+          version=$(jq -er .version .svelte-kit/cloudflare/_app/version.json)
+          for attempt in {1..12}; do
+            if curl -fsS --max-time 10 "$origin/_app/version.json?build=$version" | jq -e --arg v "$version" '.version == $v' &&
+               curl -fsS --max-time 10 "$origin/api/data" | jq -e '(.channels | length) > 0 and (.bots | length) > 0'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: deploy
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Publish the tagged changelog entry once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          awk -v version="${tag#v}" '/^## / { active = ($2 == version); next } active' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"

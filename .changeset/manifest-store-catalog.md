@@ -1,6 +1,6 @@
 ---
 type: minor
-category: App Author Notes
+category: Changed
 ---
 
 Derive the Computer Store catalog from app manifests and open the icon set
