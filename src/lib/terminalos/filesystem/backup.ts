@@ -1,3 +1,4 @@
+import { invalidBodyId } from './storage/base64';
 import { diskGraphError } from './disk-graph';
 import { scrubDialerSessions } from '$lib/apps/dialer/portable';
 import { z } from 'zod';
@@ -282,26 +283,14 @@ export function validateDiskForExport(
 
 // The public envelope decoder also serves metadata-only callers. Both restore
 // entry points require a complete disk in addition to that envelope.
-export function preflightBackup(data: unknown): FsResult<BackupFile> {
+export async function preflightBackup(data: unknown): Promise<FsResult<BackupFile>> {
 	const decoded = validateBackup(data);
 	if (!decoded.ok) return decoded;
 	const backup = decoded.value;
 	const sizes = new Map<string, number>();
 	if (backup.version === 3) {
-		for (const [id, encoded] of Object.entries(backup.bodies)) {
-			// Validate without allocating a decoded copy of each recording.
-			if (
-				!id ||
-				encoded.length % 4 !== 0 ||
-				/[^A-Za-z0-9+/]/.test(encoded.slice(0, -2)) ||
-				!/^([A-Za-z0-9+/]{2}|[A-Za-z0-9+/]=|==)?$/.test(encoded.slice(-2))
-			)
-				return fail('invalid_backup', 'Invalid base64 body');
-			sizes.set(
-				id,
-				(encoded.length / 4) * 3 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0)
-			);
-		}
+		const invalid = await invalidBodyId(backup.bodies, sizes);
+		if (invalid !== undefined) return fail('invalid_backup', 'Invalid base64 body');
 	}
 	const error = diskGraphError(backup.disk.id, backup.nodes, sizes);
 	return error ? fail('invalid_backup', error) : decoded;

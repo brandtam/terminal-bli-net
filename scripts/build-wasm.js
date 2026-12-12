@@ -7,7 +7,7 @@ const target = 'wasm32-unknown-unknown';
 execFileSync('cargo', ['build', '--locked', '--workspace', '--release', '--target', target], {
 	stdio: 'inherit'
 });
-for (const name of ['cga']) {
+for (const name of ['cga', 'backup']) {
 	execFileSync(
 		'wasm-bindgen',
 		['--target', 'web', '--out-dir', 'src/lib/generated', `target/${target}/release/${name}.wasm`],

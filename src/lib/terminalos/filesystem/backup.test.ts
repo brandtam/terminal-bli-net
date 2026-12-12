@@ -1,3 +1,4 @@
+import '../../../../vitest-shims/wasm';
 import { describe, it, expect } from 'vitest';
 import { TerminalFS, DOCUMENTS_ID, APPLICATIONS_ID, ROOT_ID } from './terminal-fs';
 import { validateBackup, previewBackup, validateDiskForExport } from './backup';
@@ -443,6 +444,10 @@ describe('restoreBackup', () => {
 			bodies: { body_bad: 'not valid base64!' }
 		};
 
+		expect(await fs.validateBackup(backup)).toMatchObject({
+			ok: false,
+			error: { code: 'invalid_backup', message: 'Backup body "body_bad" is not valid base64' }
+		});
 		const result = await fs.restoreBackup(backup);
 		expect(result.ok).toBe(false);
 		if (!result.ok) {

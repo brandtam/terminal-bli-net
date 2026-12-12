@@ -24,7 +24,7 @@ import { findAppFile, isOwned as checkOwned, deriveOwnedApps } from '../apps/sof
 import type { UndoRecord } from './operations';
 import { buildBackup, preflightBackup, previewBackup, validateDiskForExport } from './backup';
 import type { BackupFile, BackupFileV3, BackupPreferences, BackupRestoreResult } from './backup';
-import { arrayBufferToBase64, base64ToArrayBuffer } from './storage/base64';
+import { backupEncoder, base64ToArrayBuffer } from './storage/base64';
 import type { ManifestStore, BodyStore, BodyEntry } from './storage/storage-types';
 import { InMemoryManifestStore, InMemoryBodyStore } from './storage/storage-types';
 import { computeDiskUsage } from './usage';
@@ -1736,17 +1736,20 @@ export class TerminalFS {
 
 		// Collect blob bytes from the body store, keyed by bodyId. Inline text
 		// rides inside the node, so only indexeddb-blob refs need exporting.
-		const bodies: Record<string, string> = {};
+		const bodies: Record<string, string> = Object.create(null);
+		let encode: ((data: ArrayBuffer) => string) | undefined;
 		for (const node of this.nodes.values()) {
 			if (node.flags?.hidden) continue;
 			if (node.kind !== 'file' || node.bodyRef?.kind !== 'indexeddb-blob') continue;
 
 			const { bodyId } = node.bodyRef;
+			if (Object.hasOwn(bodies, bodyId)) continue;
 			const data = await this.bodies.read(bodyId);
 			if (!data) {
 				return fail('not_found', `Body "${bodyId}" for "${node.name}" not found`);
 			}
-			bodies[bodyId] = arrayBufferToBase64(data);
+			encode ??= await backupEncoder();
+			bodies[bodyId] = encode(data);
 		}
 
 		const backup = buildBackup(this.volume, this.nodes, preferences, bodies);
@@ -1754,7 +1757,7 @@ export class TerminalFS {
 	}
 
 	async validateBackup(data: unknown): Promise<FsResult<BackupRestoreResult>> {
-		const validated = preflightBackup(data);
+		const validated = await preflightBackup(data);
 		if (!validated.ok) return validated as FsResult<BackupRestoreResult>;
 
 		const preview = previewBackup(validated.value);
@@ -1762,7 +1765,7 @@ export class TerminalFS {
 	}
 
 	async restoreBackup(data: unknown): Promise<FsResult<BackupRestoreResult>> {
-		const validated = preflightBackup(data);
+		const validated = await preflightBackup(data);
 		if (!validated.ok) return validated as FsResult<BackupRestoreResult>;
 
 		const backup = validated.value;
