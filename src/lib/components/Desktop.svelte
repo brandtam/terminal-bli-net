@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { dev, version } from '$app/environment';
 	import { onMount, onDestroy } from 'svelte';
 	import { saveWindows } from '$lib/persistence';
 	import { OsApiClass } from '$lib/os/os-api.svelte';
@@ -276,7 +277,10 @@
 		if (file) os.openWindow(`textedit:${file.id}`);
 	}
 
+	let disposed = false;
+	let skipBoot = $state<(() => void) | undefined>();
 	onMount(async () => {
+		performance.mark('terminal-desktop-mount');
 		const bootStart = Date.now();
 
 		// Open filesystem
@@ -284,10 +288,11 @@
 		// manifest). Backup round-trips blobs as base64, so this is safe to wire
 		// before any app writes a blob.
 		const fs = await TerminalFS.open(new LocalStorageManifestStore(), new IndexedDBBodyStore());
+		if (disposed) return fs.destroy();
 		terminalFs = fs;
 
 		// Create OS API
-		os = new OsApiClass(fs);
+		os = new OsApiClass(fs, dev ? undefined : version);
 
 		// Seed the first-run note (notes live as files; the filesystem is the
 		// source of truth, so there is no manager cache to initialize).
@@ -300,17 +305,26 @@
 		// Initialize OsApi (fetches API data, restores windows, starts clock, keyboard shortcuts)
 		await os.init();
 
-		// Ensure minimum boot time for retro boot ceremony (matches smiley rotation)
-		const elapsed = Date.now() - bootStart;
-		if (elapsed < 2400) {
-			await new Promise((resolve) => setTimeout(resolve, 2400 - elapsed));
+		// Only the first visit waits for the smiley rotation.
+		const remaining = 2400 - (Date.now() - bootStart);
+		if (os.firstVisit && remaining > 0) {
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, remaining);
+				skipBoot = () => {
+					clearTimeout(timer);
+					resolve();
+				};
+			});
+			skipBoot = undefined;
 		}
-
+		if (disposed) return;
 		booted = true;
 	});
 
 	onDestroy(() => {
-		if (booted) os.destroy();
+		disposed = true;
+		skipBoot?.();
+		os?.destroy();
 		desktopView?.destroy();
 		terminalFs?.destroy();
 	});
@@ -383,7 +397,9 @@
 	});
 </script>
 
-<BootScreen visible={!booted} />
+{#if !booted || os.firstVisit}
+	<BootScreen visible={!booted} onSkip={skipBoot} />
+{/if}
 
 {#if booted}
 	{#if os.isMobile}

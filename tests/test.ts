@@ -391,3 +391,150 @@ test('drag and drop moves a Desktop alias onto a Finder folder', async ({ page }
 	await page.waitForTimeout(500);
 	await expect(page.locator('.finder-item:has-text("My Shelf.app")')).toBeVisible();
 });
+
+test('warm Finder remains usable while TV catalog stalls', async ({ page }) => {
+	let requests = 0;
+	await page.route('**/api/data', () => {
+		requests++;
+	});
+	await page.goto('/');
+	await page.getByRole('button', { name: 'Skip startup' }).click();
+	await expect(page.locator('.menubar')).toBeVisible({ timeout: 1500 });
+	await closeWelcome(page);
+	await openTerminalHD(page);
+	await page.waitForFunction(() => localStorage.getItem('terminal.os.windows')?.includes('finder'));
+	const samples: number[] = [];
+	for (let i = 0; i < 20; i++) {
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const documents = page.locator('.finder-item:has-text("Documents")');
+		await documents.click();
+		samples.push(
+			await page.evaluate(
+				() => window.performance.measure('usable-finder', 'terminal-desktop-mount').duration
+			)
+		);
+		await expect(documents).toHaveClass(/selected/);
+		await expect.poll(() => requests).toBe(i + 2);
+	}
+	await openFinderFolder(page, 'Documents');
+	samples.sort((a, b) => a - b);
+	const percentile = (p: number) => samples[Math.ceil(samples.length * p) - 1];
+	console.log('Warm mount to Finder click (ms)', {
+		n: samples.length,
+		p50: percentile(0.5),
+		p95: percentile(0.95)
+	});
+	expect(percentile(0.95)).toBeLessThan(1000);
+});
+
+test('Camera stops every track granted after closing the window', async ({ page }) => {
+	await loadDesktop(page);
+	await closeWelcome(page);
+	await purchaseStoreApp(page, 'recorder', 'ent');
+	await installShelfApp(page, 'recorder');
+	await page.evaluate(() => {
+		navigator.mediaDevices.getUserMedia = () =>
+			new Promise((resolve) => {
+				document.body.dataset.camera = 'pending';
+				window.addEventListener(
+					'grant-camera',
+					() => {
+						const stream = document.createElement('canvas').captureStream();
+						stream.addTrack(stream.getVideoTracks()[0].clone());
+						resolve(stream);
+						queueMicrotask(() => {
+							document.body.dataset.camera = stream
+								.getTracks()
+								.map((t) => t.readyState)
+								.join(',');
+						});
+					},
+					{ once: true }
+				);
+			});
+	});
+	await page.dblclick('.desktop-icon:has-text("Camera.app")');
+	await expect(page.locator('body')).toHaveAttribute('data-camera', 'pending');
+	const camera = page.locator('.window:has(.title:has-text("Camera.app"))');
+	await camera.locator('.window-btn.close').click();
+	await expect(camera).toHaveCount(0);
+	await page.evaluate(() => window.dispatchEvent(new Event('grant-camera')));
+	await expect(page.locator('body')).toHaveAttribute('data-camera', 'ended,ended');
+});
+
+test('TV retries and caches by build, updating episode status across time changes', async ({
+	page
+}) => {
+	let requests = 0;
+	await page.clock.setFixedTime(new Date('2026-01-01T00:29:59Z'));
+	await page.addInitScript(() =>
+		localStorage.setItem('terminal.os.timezone', JSON.stringify('UTC'))
+	);
+	let release!: () => void;
+	const waiting = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/data', async (route) => {
+		requests++;
+		if (requests === 1) return route.fulfill({ status: 503 });
+		await waiting;
+		const episodes = Array.from({ length: 48 }, (_, episode) => ({
+			season: 1,
+			episode,
+			title: 'Slot ' + episode,
+			year: '2026'
+		}));
+		return route.fulfill({
+			json: {
+				groups: [{ slug: 'show', name: 'Show', episodes }],
+				bots: [],
+				channels: [
+					{
+						slug: 'network',
+						network: 'Network',
+						number: 1,
+						schedule: episodes.map(({ season, episode }) => ({ showSlug: 'show', season, episode }))
+					}
+				]
+			}
+		});
+	});
+	await loadDesktop(page);
+	await closeWelcome(page);
+	await purchaseStoreApp(page, 'tvguide', 'ent');
+	await installShelfApp(page, 'tvguide');
+	await page.dblclick('.desktop-icon:has-text("TV Guide.app")');
+	await page.getByRole('button', { name: 'Retry' }).click();
+	await expect(page.getByText('Loading TV listings…')).toBeVisible();
+	release();
+	const title = page.locator('.tvg-preview-title');
+	const chat = page.locator('.tvg-preview button');
+	const badge = page.locator('.tvg-preview-time');
+	await expect(title).toHaveText('"Slot 0"');
+	await page.locator('.tvg-ep-cell').filter({ hasText: '"Slot 1"' }).click();
+	await expect(badge).toHaveText('UPCOMING');
+	await expect(chat).toHaveCount(0);
+	await page.clock.setFixedTime(new Date('2026-01-01T00:30:00Z'));
+	await expect(badge).toHaveText('ON NOW');
+	await expect(chat).toBeVisible();
+	await page.locator('.clock-toggle').click();
+	await page.locator('.tz-item').filter({ hasText: 'Tokyo' }).click();
+	await expect(title).toHaveText('"Slot 1"');
+	await expect(badge).toHaveText('UPCOMING');
+	await expect(chat).toHaveCount(0);
+	await page.reload();
+	await expect(title).toHaveText('"Slot 1"');
+	await page.clock.setFixedTime(new Date('2026-01-01T01:00:00Z'));
+	await expect(title).toHaveText('"Slot 2"');
+	expect(requests).toBe(2);
+	await page.evaluate(() => {
+		const key = 'terminal.guide.catalog';
+		window.sessionStorage.setItem(
+			key,
+			JSON.stringify({ ...JSON.parse(window.sessionStorage.getItem(key)!), build: 'older' })
+		);
+	});
+	await page.reload();
+	await expect(title).toBeVisible();
+	expect(requests).toBe(3);
+});

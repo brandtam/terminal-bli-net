@@ -17,6 +17,7 @@ import {
 	clearAllPreferences,
 	onPersistenceQuotaExceeded
 } from '$lib/persistence';
+import { loadGuideCatalog } from './guide-catalog';
 import { estimateCapacity, shouldWarnCapacity } from './capacity';
 import { getAppLaunchStrategy } from '$lib/terminalos/apps/app-install';
 import { getAppDef } from '$lib/terminalos/apps/app-library';
@@ -56,6 +57,8 @@ export class OsApiClass implements OsApi {
 	channels = $state<Channel[]>([]);
 	isMobile = $state(false);
 	mounted = $state(false);
+	firstVisit = false;
+	catalogStatus = $state<'loading' | 'ready' | 'error'>('loading');
 
 	// ── OS voice layer ────────────────────────────────────────────────────
 	// The shared synth (beep/blip/error/tone) — one AudioContext for the OS
@@ -65,6 +68,7 @@ export class OsApiClass implements OsApi {
 	// ── Private state ─────────────────────────────────────────────────────
 	private fs: TerminalFS;
 	private zCounter = 10;
+	private catalogRequest?: AbortController;
 	private lastSlotIdx = -1;
 	private tickInterval?: ReturnType<typeof setInterval>;
 	private visibilityCleanup?: () => void;
@@ -75,7 +79,10 @@ export class OsApiClass implements OsApi {
 	// ── Dock alias map ────────────────────────────────────────────────────
 	private DOCK_ALIASES: Record<string, () => void> = {};
 
-	constructor(fs: TerminalFS) {
+	constructor(
+		fs: TerminalFS,
+		private readonly build?: string
+	) {
 		this.fs = fs;
 	}
 
@@ -103,22 +110,8 @@ export class OsApiClass implements OsApi {
 		this.timezone = loadTimezone() || Intl.DateTimeFormat().resolvedOptions().timeZone;
 		this.isMobile = isViewportBlocked(readViewport());
 
-		// Fetch guide data from API
-		try {
-			const res = await fetch('/api/data');
-			if (res.ok) {
-				const data = (await res.json()) as {
-					groups: GroupMeta[];
-					bots: PublicBot[];
-					channels: Channel[];
-				};
-				this.groups = data.groups;
-				this.bots = data.bots;
-				this.channels = data.channels;
-			}
-		} catch {
-			// API failure is non-fatal — the OS runs without guide data
-		}
+		this.firstVisit = isFirstVisit();
+		void this.loadCatalog();
 
 		// Restore windows or show welcome. Two filters: drop ids that no longer
 		// resolve to any window (e.g. a `chat-<slug>` layout saved before the
@@ -133,7 +126,7 @@ export class OsApiClass implements OsApi {
 		if (saved.length > 0) {
 			this.windows = saved;
 			this.normalizeZOrder();
-		} else if (isFirstVisit()) {
+		} else if (this.firstVisit) {
 			this.launchApp('welcome');
 		}
 
@@ -147,7 +140,7 @@ export class OsApiClass implements OsApi {
 		// immediately on return, so the clock never shows a stale minute.
 		const initialNow = new SvelteDate();
 		this.lastSlotIdx = getSlotIndex(initialNow, this.timezone);
-		this.slotNow = initialNow;
+		this.now = this.slotNow = initialNow;
 
 		const tick = () => {
 			this.now = new SvelteDate();
@@ -217,9 +210,31 @@ export class OsApiClass implements OsApi {
 		this.mounted = true;
 	}
 
+	async loadCatalog(): Promise<void> {
+		if (this.catalogRequest) return;
+		const request = new AbortController();
+		this.catalogRequest = request;
+		this.catalogStatus = 'loading';
+		const timeout = setTimeout(() => request.abort(), 10000);
+		try {
+			const data = await loadGuideCatalog(this.build, request.signal);
+			if (request.signal.aborted) return;
+			this.groups = data.groups;
+			this.bots = data.bots;
+			this.channels = data.channels;
+			this.catalogStatus = 'ready';
+		} catch {
+			this.catalogStatus = 'error';
+		} finally {
+			clearTimeout(timeout);
+			this.catalogRequest = undefined;
+		}
+	}
+
 	// ── Teardown ──────────────────────────────────────────────────────────
 
 	destroy(): void {
+		this.catalogRequest?.abort();
 		if (this.tickInterval) clearInterval(this.tickInterval);
 		this.visibilityCleanup?.();
 		this.resizeCleanup?.();
@@ -440,6 +455,8 @@ export class OsApiClass implements OsApi {
 
 	setTimezone(tz: string): void {
 		this.timezone = tz === 'local' ? Intl.DateTimeFormat().resolvedOptions().timeZone : tz;
+		this.slotNow = this.now;
+		this.lastSlotIdx = getSlotIndex(this.now, this.timezone);
 		saveTimezone(this.timezone);
 	}
 

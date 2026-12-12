@@ -23,7 +23,6 @@
 	let playbackUrl = $state<string | null>(null);
 	let playingId = $state<string | null>(null);
 	let error = $state<string | null>(null);
-	let videoEl: HTMLVideoElement | undefined = $state(undefined);
 	let chunks: Blob[] = [];
 	let timerInterval: ReturnType<typeof setInterval> | null = null;
 	// Object URLs leak unless revoked. Track the live one so we can free it
@@ -59,16 +58,19 @@
 		return `${mm}:${ss}`;
 	}
 
+	let disposed = false;
 	async function initCamera() {
 		if (!navigator.mediaDevices?.getUserMedia) {
 			error = "Your browser doesn't support camera access.";
 			return;
 		}
 		try {
-			stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-			if (videoEl) {
-				videoEl.srcObject = stream;
+			const granted = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+			if (disposed) {
+				for (const track of granted.getTracks()) track.stop();
+				return;
 			}
+			stream = granted;
 		} catch (e: unknown) {
 			const err = e as Error;
 			if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
@@ -203,6 +205,7 @@
 	}
 
 	function cleanup() {
+		disposed = true;
 		stopRecording();
 		if (currentObjectUrl) {
 			URL.revokeObjectURL(currentObjectUrl);
@@ -223,11 +226,9 @@
 		cleanup();
 	});
 
-	$effect(() => {
-		if (videoEl && stream) {
-			videoEl.srcObject = stream;
-		}
-	});
+	function attachPreview(video: HTMLVideoElement) {
+		video.srcObject = stream;
+	}
 </script>
 
 <div class="recorder">
@@ -242,7 +243,7 @@
 				<track kind="captions" />
 			</video>
 		{:else}
-			<video bind:this={videoEl} class="video-live" autoplay muted playsinline>
+			<video {@attach attachPreview} class="video-live" autoplay muted playsinline>
 				<track kind="captions" />
 			</video>
 		{/if}
