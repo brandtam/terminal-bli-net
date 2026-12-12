@@ -238,6 +238,9 @@ export class TerminalFS {
 	private pendingEvents: FsChangeEvent[] = [];
 	private needsGc = false;
 	private committing: Promise<void> | null = null;
+	private queuedEdits: Array<() => void> = [];
+	private replacing = false;
+	private diskGeneration = 0;
 	private persistResolvers: Array<(result: FsResult<void>) => void> = [];
 
 	private constructor(
@@ -287,7 +290,7 @@ export class TerminalFS {
 		try {
 			return await exclusive(async () => {
 				if (this.manifest.revision?.() !== this.revision)
-					return fail<T>('disk_busy', 'Terminal HD changed in another tab. Reload and retry.');
+					return fail<T>('disk_busy', 'Terminal HD changed in another tab. Retry the command.');
 				return write();
 			});
 		} catch (error) {
@@ -382,10 +385,22 @@ export class TerminalFS {
 		}
 	}
 
-	private beginBatch(): boolean {
-		if (this.committing) return false;
+	// Enter before looking up nodes or checking conflicts. Keep the idle path
+	// synchronous so same-turn edits still share a debounce window.
+	private afterCommit<T>(edit: () => Promise<FsResult<T>>): Promise<FsResult<T>> {
+		if (this.replacing) return Promise.resolve(fail('disk_busy', 'Terminal HD is being replaced'));
+		const generation = this.diskGeneration;
+		return new Promise((resolve) => {
+			this.queuedEdits.push(() => {
+				if (this.replacing || generation !== this.diskGeneration)
+					resolve(fail('disk_busy', 'Terminal HD is being replaced or has changed'));
+				else resolve(edit());
+			});
+		});
+	}
+
+	private beginBatch(): void {
 		this.batchSnapshot ??= this.snapshotState();
-		return true;
 	}
 
 	private enqueue(
@@ -405,7 +420,7 @@ export class TerminalFS {
 	}
 
 	async flushPersist(): Promise<void> {
-		if (this.committing) return this.committing;
+		while (this.committing) await this.committing;
 		if (!this.batchSnapshot) return;
 		if (this.persistTimer) clearTimeout(this.persistTimer);
 		this.persistTimer = null;
@@ -427,16 +442,55 @@ export class TerminalFS {
 				events.some((e) => e.operation === 'reinstall') ? generateUniqueId() : this.localScope
 			);
 		}).then(async (result) => {
-			if (!result.ok) this.restoreState(snapshot);
-			else await this.collectGarbageAfterCommit(gc);
-			this.committing = null;
-			for (const resolve of resolvers) resolve(result);
-			if (result.ok) {
-				for (const event of events)
-					this.notifyChange(event.changedNodeIds, event.changedFolderIds, event.operation);
+			if (!result.ok) {
+				this.restoreState(snapshot);
+				if (result.error.code === 'disk_busy') await this.refreshAfterConflict();
+			} else await this.collectGarbageAfterCommit(gc);
+			try {
+				if (result.ok) {
+					for (const event of events)
+						this.notifyChange(event.changedNodeIds, event.changedFolderIds, event.operation);
+				}
+			} finally {
+				// Admit earlier edits before a caller can issue its next command.
+				this.committing = null;
+				for (const resume of this.queuedEdits.splice(0)) resume();
+				for (const resolve of resolvers) resolve(result);
 			}
 		});
 		return this.committing;
+	}
+
+	private applyManifest(loaded: { volume: TerminalVolume; nodes: FsNode[] }): void {
+		this.diskGeneration++;
+		const nodes = new Map(loaded.nodes.map((node) => [node.id, node]));
+		this.nodes = nodes;
+		this.volume = {
+			...loaded.volume,
+			ownedApps: loaded.volume.ownedApps ?? deriveOwnedApps(nodes)
+		};
+		this.lastUndo = null;
+		this.revision = this.manifest.lastRevision;
+	}
+
+	private async refreshAfterConflict(): Promise<void> {
+		try {
+			await exclusive(async () => {
+				const loaded = await this.manifest.load();
+				if (!loaded) return;
+				const ids = [...new Set([...this.nodes.keys(), ...loaded.nodes.map((node) => node.id)])];
+				this.applyManifest(loaded);
+				// A missed broadcast gives us no narrower set of affected nodes.
+				this.watcherRegistry.notify({
+					operation: 'restore',
+					remote: true,
+					changedNodeIds: ids,
+					changedFolderIds: ids
+				});
+			});
+		} catch {
+			// Preserve the rolled-back snapshot if the durable disk is unreadable.
+		}
 	}
 
 	private async reloadFromManifest(event: FsChangeEvent): Promise<void> {
@@ -450,14 +504,7 @@ export class TerminalFS {
 			}
 			const loaded = await this.manifest.load();
 			if (!loaded || this.committing || this.batchSnapshot) return;
-			const nodes = new Map(loaded.nodes.map((node) => [node.id, node]));
-			this.nodes = nodes;
-			this.volume = {
-				...loaded.volume,
-				ownedApps: loaded.volume.ownedApps ?? deriveOwnedApps(nodes)
-			};
-			this.lastUndo = null;
-			this.revision = this.manifest.lastRevision;
+			this.applyManifest(loaded);
 			this.watcherRegistry.notify({ ...event, remote: true });
 		});
 	}
@@ -779,6 +826,8 @@ export class TerminalFS {
 	}
 
 	async createFolder(parentId: NodeId, name: string): Promise<FsResult<FsFolder>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createFolder(parentId, name));
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
@@ -798,7 +847,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(nodeId, folder);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -830,6 +879,8 @@ export class TerminalFS {
 	 * so no separate migration pass is needed.
 	 */
 	async getAppDataFolder(appId: PersistedAppId): Promise<FsResult<NodeId>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.getAppDataFolder(appId));
 		const existing = Array.from(this.nodes.values()).find(
 			(node) => node.parentId === APPDATA_ID && node.kind === 'folder' && node.name === appId
 		);
@@ -841,7 +892,7 @@ export class TerminalFS {
 			if (!system) return fail('not_found', `System folder "${SYSTEM_ID}" not found`);
 
 			const now = Date.now();
-			if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+			this.beginBatch();
 			const container: FsFolder = {
 				id: APPDATA_ID,
 				volumeId: this.volume.id,
@@ -871,7 +922,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(folderId, folder);
 
 		const persistResult = await this.enqueue([folderId], [APPDATA_ID], 'create_folder');
@@ -880,6 +931,8 @@ export class TerminalFS {
 	}
 
 	async createTextFile(parentId: NodeId, name: string, text: string): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createTextFile(parentId, name, text));
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
@@ -902,7 +955,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(nodeId, file);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -926,6 +979,8 @@ export class TerminalFS {
 		name: string,
 		opts: { appId?: AppId; fileType?: FileType; text?: string }
 	): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createFile(parentId, name, opts));
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
@@ -949,7 +1004,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(nodeId, file);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -974,6 +1029,8 @@ export class TerminalFS {
 		data: ArrayBuffer,
 		opts: { appId?: AppId; opensWith?: PersistedAppId; fileType?: FileType; contentType?: string }
 	): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createBlobFile(parentId, name, data, opts));
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
@@ -1009,7 +1066,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.pendingBodies.push({ bodyId, data });
 		this.nodes.set(nodeId, file);
 
@@ -1034,6 +1091,8 @@ export class TerminalFS {
 		data: ArrayBuffer,
 		opts: { contentType?: string | null } = {}
 	): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.replaceBlobFileBody(fileId, data, opts));
 		const node = this.nodes.get(fileId);
 		if (!node) return fail('not_found', `Node "${fileId}" not found`);
 		if (node.kind !== 'file') return fail('not_found', `Node "${fileId}" is not a file`);
@@ -1055,7 +1114,7 @@ export class TerminalFS {
 			bodyRef,
 			updatedAt: Date.now()
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.pendingBodies.push({ bodyId, data });
 		this.nodes.set(fileId, updated);
 
@@ -1071,6 +1130,8 @@ export class TerminalFS {
 	}
 
 	async writeText(fileId: NodeId, text: string): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.writeText(fileId, text));
 		const node = this.nodes.get(fileId);
 		if (!node) return fail('not_found', `Node "${fileId}" not found`);
 		if (node.kind !== 'file') return fail('not_found', `Node "${fileId}" is not a file`);
@@ -1081,7 +1142,7 @@ export class TerminalFS {
 			bodyRef: { kind: 'inline-text', text },
 			updatedAt: Date.now()
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(fileId, updated);
 
 		// No undo for writes — text editors handle their own undo
@@ -1096,6 +1157,8 @@ export class TerminalFS {
 	}
 
 	async rename(nodeId: NodeId, newName: string): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.rename(nodeId, newName));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1118,7 +1181,7 @@ export class TerminalFS {
 
 		const previousName = node.name;
 		const updated: FsNode = { ...node, name: newName, updatedAt: Date.now() };
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(nodeId, updated);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1138,6 +1201,8 @@ export class TerminalFS {
 	}
 
 	async move(nodeId: NodeId, targetFolderId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.move(nodeId, targetFolderId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1174,7 +1239,7 @@ export class TerminalFS {
 			parentId: targetFolderId,
 			updatedAt: Date.now()
 		} as FsNode;
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(nodeId, updated);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1194,6 +1259,7 @@ export class TerminalFS {
 	}
 
 	async duplicate(nodeId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.duplicate(nodeId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1214,7 +1280,7 @@ export class TerminalFS {
 		(topNode as FsNode & { name: string }).name = copyName;
 
 		// Add all new nodes to the map
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		const newIds: NodeId[] = [];
 		for (const n of newNodes) {
 			this.nodes.set(n.id, n);
@@ -1233,6 +1299,7 @@ export class TerminalFS {
 	}
 
 	async trash(nodeId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.trash(nodeId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1254,7 +1321,7 @@ export class TerminalFS {
 			parentId: TRASH_ID,
 			updatedAt: Date.now()
 		} as FsNode;
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(nodeId, updated);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1274,6 +1341,7 @@ export class TerminalFS {
 	}
 
 	async emptyTrash(): Promise<FsResult<{ deletedCount: number }>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.emptyTrash());
 		// Collect all descendants of Trash (but not Trash itself)
 		const trashChildren: NodeId[] = [];
 		for (const n of this.nodes.values()) {
@@ -1282,7 +1350,7 @@ export class TerminalFS {
 			}
 		}
 
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		for (const id of trashChildren) {
 			this.nodes.delete(id);
 		}
@@ -1308,6 +1376,8 @@ export class TerminalFS {
 		targetNodeId: NodeId,
 		name?: string
 	): Promise<FsResult<FsAlias>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createAlias(parentId, targetNodeId, name));
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
@@ -1346,7 +1416,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(aliasId, alias);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1366,6 +1436,8 @@ export class TerminalFS {
 	}
 
 	async resolveAlias(aliasId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.resolveAlias(aliasId));
 		const node = this.nodes.get(aliasId);
 		if (!node) return fail('not_found', `Node "${aliasId}" not found`);
 		if (node.kind !== 'alias') return fail('not_found', `Node "${aliasId}" is not an alias`);
@@ -1377,8 +1449,7 @@ export class TerminalFS {
 				return ok(result.node);
 			case 'repaired': {
 				// Apply the repair — update the alias in the node map
-				if (!this.beginBatch())
-					return fail('disk_busy', 'Terminal HD is committing another change');
+				this.beginBatch();
 				this.nodes.set(aliasId, result.alias);
 				const persistResult = await this.enqueue([aliasId], [], 'repair_alias');
 				if (!persistResult.ok) return persistResult;
@@ -1390,11 +1461,12 @@ export class TerminalFS {
 	}
 
 	async undoLast(): Promise<FsResult<string>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.undoLast());
 		const undo = this.lastUndo;
 		if (!undo) return fail('not_found', 'Nothing to undo');
 
 		const { undoData, label } = undo;
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		const affectedNodeIds: NodeId[] = [];
 		const affectedFolderIds: NodeId[] = [];
 
@@ -1476,6 +1548,7 @@ export class TerminalFS {
 	// re-validates against the catalog (getAppDef) or the node graph and fails
 	// gracefully on an unknown id. That is the disk→catalog boundary in action.
 	async installApp(appId: PersistedAppId): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.installApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1503,7 +1576,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.set(fileId, file);
 
 		// Create desktop alias if configured
@@ -1541,6 +1614,7 @@ export class TerminalFS {
 	}
 
 	async uninstallApp(appId: PersistedAppId): Promise<FsResult<{ removedFiles: number }>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.uninstallApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1558,7 +1632,7 @@ export class TerminalFS {
 		}
 
 		// Remove the app file
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.nodes.delete(appFile.id);
 
 		// Remove desktop aliases that point to this app file
@@ -1617,6 +1691,7 @@ export class TerminalFS {
 	}
 
 	async buyApp(appId: PersistedAppId): Promise<FsResult<void>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.buyApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1625,7 +1700,7 @@ export class TerminalFS {
 		}
 
 		const owned = this.volume.ownedApps ?? [];
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.volume = { ...this.volume, ownedApps: [...owned, appId] };
 
 		const persistResult = await this.enqueue([], [], 'buy_app');
@@ -1634,6 +1709,7 @@ export class TerminalFS {
 	}
 
 	async returnApp(appId: PersistedAppId): Promise<FsResult<void>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.returnApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1648,7 +1724,7 @@ export class TerminalFS {
 		}
 
 		const owned = this.volume.ownedApps ?? [];
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		this.volume = { ...this.volume, ownedApps: owned.filter((id) => id !== appId) };
 
 		const persistResult = await this.enqueue([], [], 'return_app');
@@ -1775,25 +1851,37 @@ export class TerminalFS {
 	}
 
 	async restoreBackup(data: unknown): Promise<FsResult<BackupRestoreResult>> {
-		const validated = await preflightBackup(data);
-		if (!validated.ok) return validated as FsResult<BackupRestoreResult>;
+		if (this.replacing) return fail('disk_busy', 'Terminal HD is being replaced');
+		this.replacing = true;
+		const generation = this.diskGeneration;
+		try {
+			const validated = await preflightBackup(data);
+			if (!validated.ok) return validated as FsResult<BackupRestoreResult>;
 
-		const backup = validated.value;
+			const backup = validated.value;
 
-		const preview = previewBackup(backup);
+			const preview = previewBackup(backup);
 
-		await this.flushPersist();
-		if (this.batchSnapshot || this.committing) return fail('disk_busy', 'Terminal HD is busy');
-		const restore = this.checkedWrite<BackupRestoreResult>(() => this.replaceDisk(backup, preview));
-		this.committing = restore.then(() => {
-			this.committing = null;
-		});
-		const result = await restore;
-		if (result.ok) {
-			const ids = Array.from(this.nodes.keys());
-			this.notifyChange(ids, ids, 'restore');
+			await this.flushPersist();
+			if (generation !== this.diskGeneration)
+				return fail('disk_busy', 'Terminal HD changed during replacement');
+			if (this.batchSnapshot || this.committing) return fail('disk_busy', 'Terminal HD is busy');
+			const restore = this.checkedWrite<BackupRestoreResult>(() =>
+				this.replaceDisk(backup, preview)
+			);
+			this.committing = restore.then(() => {
+				this.committing = null;
+			});
+			const result = await restore;
+			if (!result.ok && result.error.code === 'disk_busy') await this.refreshAfterConflict();
+			if (result.ok) {
+				const ids = Array.from(this.nodes.keys());
+				this.notifyChange(ids, ids, 'restore');
+			}
+			return result;
+		} finally {
+			this.replacing = false;
 		}
-		return result;
 	}
 
 	private async replaceDisk(
@@ -1877,27 +1965,37 @@ export class TerminalFS {
 	// --- Reinstall ---
 
 	async reinstallOS(): Promise<FsResult<void>> {
-		await this.flushPersist();
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
-		this.nodes.clear();
+		if (this.replacing) return fail('disk_busy', 'Terminal HD is being replaced');
+		this.replacing = true;
+		const generation = this.diskGeneration;
+		try {
+			await this.flushPersist();
+			if (generation !== this.diskGeneration)
+				return fail('disk_busy', 'Terminal HD changed during replacement');
+			this.beginBatch();
+			this.nodes.clear();
 
-		// Rebuild factory defaults by creating a fresh disk and copying its state
-		const fresh = TerminalFS.createCleanDisk(this.manifest, this.bodies);
-		const freshNodes = fresh.getAllNodes();
-		for (const [id, node] of freshNodes) {
-			this.nodes.set(id, node);
+			// Rebuild factory defaults by creating a fresh disk and copying its state
+			const fresh = TerminalFS.createCleanDisk(this.manifest, this.bodies);
+			const freshNodes = fresh.getAllNodes();
+			for (const [id, node] of freshNodes) {
+				this.nodes.set(id, node);
+			}
+			this.volume = fresh.getVolume();
+
+			// Clear undo before the manifest commit. Blob bodies from the previous
+			// disk are reclaimed only after this save succeeds.
+			this.lastUndo = null;
+
+			const ids = Array.from(this.nodes.keys());
+			return await this.enqueue(ids, ids, 'reinstall', true, true);
+		} finally {
+			this.replacing = false;
 		}
-		this.volume = fresh.getVolume();
-
-		// Clear undo before the manifest commit. Blob bodies from the previous
-		// disk are reclaimed only after this save succeeds.
-		this.lastUndo = null;
-
-		const ids = Array.from(this.nodes.keys());
-		return this.enqueue(ids, ids, 'reinstall', true, true);
 	}
 
 	async deleteNode(nodeId: NodeId): Promise<FsResult<void>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.deleteNode(nodeId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1908,7 +2006,7 @@ export class TerminalFS {
 		const toDelete = this.collectDescendants(nodeId);
 		const parentId = node.parentId;
 
-		if (!this.beginBatch()) return fail('disk_busy', 'Terminal HD is committing another change');
+		this.beginBatch();
 		const deletedNodes: FsNode[] = [];
 		for (const id of toDelete) {
 			const n = this.nodes.get(id);

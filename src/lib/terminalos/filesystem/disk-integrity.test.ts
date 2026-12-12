@@ -143,7 +143,9 @@ it('refreshes ownership on a freshly initialized tab and rejects stale edits eve
 		ok: false,
 		error: { code: 'disk_busy' }
 	});
-	expect((await b.createFolder(DOCUMENTS_ID, 'saved')).ok).toBe(true);
+	expect(stale.isAppOwned('tvguide')).toBe(true);
+	expect(stale.exists(DOCUMENTS_ID, 'lost')).toBe(false);
+	expect((await stale.createFolder(DOCUMENTS_ID, 'saved')).ok).toBe(true);
 	const disk = await open();
 	expect(disk.isAppOwned('tvguide')).toBe(true);
 	expect(disk.exists(DOCUMENTS_ID, 'saved')).toBe(true);
@@ -197,14 +199,92 @@ it('holds the writer lock through a delayed save and refuses a competing stale c
 	const edit = second.createFolder(DOCUMENTS_ID, 'stale');
 	const competing = second.flushPersist();
 	await vi.waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
-	expect(await first.createFolder(DOCUMENTS_ID, 'during')).toMatchObject({
-		ok: false,
-		error: { code: 'disk_busy' }
-	});
+	const during = first.createFolder(DOCUMENTS_ID, 'during');
+	const queuedStale = second.createFolder(DOCUMENTS_ID, 'queued stale');
 	release();
 	await Promise.all([flush, competing]);
 	expect((await purchase).ok).toBe(true);
 	expect(await edit).toMatchObject({ ok: false, error: { code: 'disk_busy' } });
-	expect(writes).toHaveBeenCalledTimes(1);
-	expect((await manifest.load())?.volume.ownedApps).toContain('tvguide');
+	expect(await queuedStale).toMatchObject({ ok: false, error: { code: 'disk_busy' } });
+	expect(second.isAppOwned('tvguide')).toBe(true);
+	expect((await during).ok).toBe(true);
+	expect(writes).toHaveBeenCalledTimes(2);
+	const disk = await manifest.load();
+	expect(disk?.volume.ownedApps).toContain('tvguide');
+	expect(disk?.nodes.some((n) => n.name === 'during')).toBe(true);
+	first.destroy();
+	second.destroy();
+});
+
+it('checks names after a failed save rolls back and batches queued edits in order', async () => {
+	const manifest = new InMemoryManifestStore();
+	const fs = await TerminalFS.open(manifest);
+	const save = vi.spyOn(manifest, 'save').mockResolvedValueOnce(fail('quota_exceeded', 'full'));
+	const failed = fs.createFolder(DOCUMENTS_ID, 'retry');
+	const flushing = fs.flushPersist();
+	const retry = fs.createFolder(DOCUMENTS_ID, 'retry');
+	const duplicate = fs.createFolder(DOCUMENTS_ID, 'retry');
+	const another = fs.createFolder(DOCUMENTS_ID, 'next');
+	await fs.flushPersist();
+	await flushing;
+	expect((await failed).ok).toBe(false);
+	expect((await retry).ok).toBe(true);
+	expect(await duplicate).toMatchObject({ error: { code: 'duplicate_name' } });
+	expect((await another).ok).toBe(true);
+	expect(save).toHaveBeenCalledTimes(2);
+	fs.destroy();
+});
+
+it('rejects queued edits and overlapping replacements when restore claims the disk', async () => {
+	const fs = TerminalFS.createCleanDisk();
+	const backup = await fs.exportBackup();
+	if (!backup.ok) throw Error();
+	const first = fs.createFolder(DOCUMENTS_ID, 'before');
+	const flush = fs.flushPersist();
+	const queued = fs.createFolder(DOCUMENTS_ID, 'queued');
+	const restore = fs.restoreBackup(backup.value);
+	const during = fs.createFolder(DOCUMENTS_ID, 'during');
+	const concurrent = fs.restoreBackup(backup.value);
+	await flush;
+	expect((await first).ok).toBe(true);
+	expect((await restore).ok).toBe(true);
+	for (const edit of [queued, during, concurrent])
+		expect(await edit).toMatchObject({ error: { code: 'disk_busy' } });
+	for (const name of ['before', 'queued', 'during'])
+		expect(fs.exists(DOCUMENTS_ID, name)).toBe(false);
+	fs.destroy();
+});
+
+it('does not apply a restore after its pending batch discovers a newer disk', async () => {
+	vi.stubGlobal('BroadcastChannel', undefined);
+	const store = new InMemoryManifestStore();
+	const first = await TerminalFS.open(store);
+	const stale = await TerminalFS.open(store);
+	const backup = await stale.exportBackup();
+	if (!backup.ok) throw Error();
+	await first.createFolder(DOCUMENTS_ID, 'newer');
+	const pending = stale.createFolder(DOCUMENTS_ID, 'obsolete');
+	expect(await stale.restoreBackup(backup.value)).toMatchObject({ error: { code: 'disk_busy' } });
+	expect(await pending).toMatchObject({ error: { code: 'disk_busy' } });
+	expect(stale.exists(DOCUMENTS_ID, 'newer')).toBe(true);
+	expect(stale.exists(DOCUMENTS_ID, 'obsolete')).toBe(false);
+	expect((await store.load())?.nodes.some((n) => n.name === 'newer')).toBe(true);
+	first.destroy();
+	stale.destroy();
+});
+
+it('keeps an edit queued during save ahead of a follow-up from the first caller', async () => {
+	const fs = TerminalFS.createCleanDisk();
+	const file = await fs.createTextFile(DOCUMENTS_ID, 'notes', '');
+	if (!file.ok) throw Error();
+	const id = file.value.id;
+	const first = fs.writeText(id, 'one');
+	const flush = fs.flushPersist();
+	const second = fs.writeText(id, 'two');
+	await first;
+	const third = fs.writeText(id, 'three');
+	await fs.flushPersist();
+	await Promise.all([flush, second, third]);
+	expect(await fs.getNode(id)).toMatchObject({ value: { bodyRef: { text: 'three' } } });
+	fs.destroy();
 });
