@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+	clearAllPreferences,
 	saveTweaks,
 	saveTimezone,
 	loadTimezone,
@@ -42,6 +43,17 @@ describe('persistence quota-exceeded surfacing', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		resetQuotaReportingForTests();
+	});
+
+	it('does not revive legacy preferences after reinstall', () => {
+		const storage = fakeLocalStorage({ full: false });
+		vi.stubGlobal('localStorage', storage);
+		storage.setItem('chatrbot:timezone', JSON.stringify('UTC'));
+		storage.setItem('other.app', 'keep');
+		saveTimezone('Europe/Paris');
+		clearAllPreferences();
+		expect(loadTimezone()).toBeNull();
+		expect(storage.getItem('other.app')).toBe('keep');
 	});
 
 	it('does not throw when localStorage is full', () => {
@@ -97,18 +109,11 @@ describe('persistence quota-exceeded surfacing', () => {
 	});
 
 	it('reads still work while writes are failing', () => {
-		const storage = fakeLocalStorage({ full: false });
-		vi.stubGlobal('localStorage', storage);
+		const options = { full: false };
+		vi.stubGlobal('localStorage', fakeLocalStorage(options));
 		saveTimezone('America/Denver');
 
-		vi.stubGlobal('localStorage', {
-			...storage,
-			setItem: () => {
-				// A plain Error stands in for the browser's QuotaExceededError DOMException;
-				// set() treats any setItem throw as a quota failure.
-				throw new Error('QuotaExceededError');
-			}
-		});
+		options.full = true;
 		saveTimezone('Europe/Paris'); // lost, but must not crash
 		expect(loadTimezone()).toBe('America/Denver');
 	});

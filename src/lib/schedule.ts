@@ -13,15 +13,9 @@ export function formatTimeUntil(minutes: number): string {
 	return `${h}h ${m}m`;
 }
 
-/**
- * Minutes left in the current 30-minute slot (1–30), measured in the schedule's
- * timezone so a chat countdown stays aligned with the slot grid even when the
- * viewer's browser is in a different — possibly fractional-offset — timezone.
- * Reads the minute the same tz-aware way getSlotIndex does, not getMinutes().
- */
+// Use schedule time even when the browser has a fractional-hour offset.
 export function minutesUntilSlotEnd(now: Date, timezone?: string): number {
-	const { minute } = localTime(now, timezone);
-	return 30 - (minute % 30);
+	return 30 - (localMinutes(now, timezone) % 30);
 }
 
 export function formatSlotTime(start: string, duration: number): string {
@@ -39,24 +33,19 @@ export function formatSlotTime(start: string, duration: number): string {
 	return `${fmt(sh, sm)}–${fmt(eh, em)}`;
 }
 
-// ─── Channel-based schedule functions ───────────────────────────────────────
-
-/**
- * Maps current time to a 0-47 slot index (each slot = 30 minutes).
- * Slot 0 = 00:00–00:29, Slot 1 = 00:30–00:59, ..., Slot 47 = 23:30–23:59.
- */
 export function getSlotIndex(now: Date, timezone?: string): number {
-	const { hour, minute } = localTime(now, timezone);
-	return hour * 2 + Math.floor(minute / 30);
+	return Math.floor(localMinutes(now, timezone) / 30);
 }
 
-// One active zone per realm. Untrusted timezone strings cannot grow a cache.
-let cached: { zone: string; formatter: Intl.DateTimeFormat } | undefined;
-function localTime(now: Date, zone?: string) {
-	if (!zone) return { hour: now.getHours(), minute: now.getMinutes() };
+// All channels at a given instant share one lookup. Bound the cache to one zone.
+let cached:
+	{ zone: string; formatter: Intl.DateTimeFormat; instant?: number; minutes: number } | undefined;
+function localMinutes(now: Date, zone?: string): number {
+	if (!zone) return now.getHours() * 60 + now.getMinutes();
 	if (cached?.zone !== zone) {
 		cached = {
 			zone,
+			minutes: 0,
 			formatter: new Intl.DateTimeFormat('en-US', {
 				hour: '2-digit',
 				minute: '2-digit',
@@ -65,24 +54,22 @@ function localTime(now: Date, zone?: string) {
 			})
 		};
 	}
-	const parts = cached.formatter.formatToParts(now);
-	return {
-		hour: Number(parts.find((p) => p.type === 'hour')?.value ?? 0) % 24,
-		minute: Number(parts.find((p) => p.type === 'minute')?.value ?? 0)
-	};
+	const instant = now.getTime();
+	if (cached.instant !== instant) {
+		const parts = cached.formatter.formatToParts(now);
+		const hour = Number(parts.find((p) => p.type === 'hour')?.value);
+		const minute = Number(parts.find((p) => p.type === 'minute')?.value);
+		cached.minutes = hour * 60 + minute;
+		cached.instant = instant;
+	}
+	return cached.minutes;
 }
 
-/**
- * Returns the ChannelSlot currently airing on a channel, or null if off-air.
- */
 export function getCurrentSlot(channel: Channel, now: Date, timezone?: string): ChannelSlot | null {
 	const idx = getSlotIndex(now, timezone);
 	return channel.schedule[idx] ?? null;
 }
 
-/**
- * Checks if ANY channel is currently airing the given show.
- */
 export function isShowOnAir(
 	showSlug: string,
 	channels: Channel[],
@@ -90,16 +77,9 @@ export function isShowOnAir(
 	timezone?: string
 ): boolean {
 	const idx = getSlotIndex(now, timezone);
-	return channels.some((ch) => {
-		const slot = ch.schedule[idx];
-		return slot !== null && slot !== undefined && slot.showSlug === showSlug;
-	});
+	return channels.some((ch) => ch.schedule[idx]?.showSlug === showSlug);
 }
 
-/**
- * Looks up a specific episode's premise from the shows array.
- * Returns null if the show or episode is not found.
- */
 export function getEpisodePremise(
 	showSlug: string,
 	season: number,
@@ -107,7 +87,6 @@ export function getEpisodePremise(
 	shows: Show[]
 ): string | null {
 	const show = shows.find((s) => s.slug === showSlug);
-	if (!show || !show.episodes) return null;
-	const ep = show.episodes.find((e) => e.season === season && e.episode === episode);
+	const ep = show?.episodes?.find((e) => e.season === season && e.episode === episode);
 	return ep?.premise ?? null;
 }

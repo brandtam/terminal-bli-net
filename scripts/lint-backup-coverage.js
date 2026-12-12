@@ -13,65 +13,18 @@ const ROOT = resolve(import.meta.dirname, '..');
 const PERSISTENCE_PATH = resolve(ROOT, 'src/lib/persistence.ts');
 const BACKUP_PATH = resolve(ROOT, 'src/lib/terminalos/filesystem/backup.ts');
 
-let errors = 0;
+const source = readFileSync(PERSISTENCE_PATH, 'utf8');
+const keys = source.match(/const KEYS\s*=\s*\{([^}]+)\}/)?.[1];
+const entries = keys ? [...keys.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]) : [];
+if (!entries.length) throw Error('No persistence keys found in persistence.ts');
 
-// --- Extract keys from persistence.ts ---
+const backup = readFileSync(BACKUP_PATH, 'utf8');
+const registry = backup.match(/BACKUP COVERAGE REGISTRY[\s\S]*?\*\//)?.[0];
+if (!registry) throw Error('Missing BACKUP COVERAGE REGISTRY in backup.ts');
 
-const persistenceSrc = readFileSync(PERSISTENCE_PATH, 'utf-8');
-const keysBlockMatch = persistenceSrc.match(/const KEYS\s*=\s*\{([^}]+)\}/);
-if (!keysBlockMatch) {
-	console.error('Could not find KEYS constant in persistence.ts');
-	process.exit(1);
-}
-
-const keyEntries = [...keysBlockMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-if (keyEntries.length === 0) {
-	console.error('No keys found in KEYS constant');
-	process.exit(1);
-}
-
-// --- Extract registry entries from backup.ts ---
-
-const backupSrc = readFileSync(BACKUP_PATH, 'utf-8');
-const registryMatch = backupSrc.match(/BACKUP COVERAGE REGISTRY[\s\S]*?\*\//);
-if (!registryMatch) {
-	console.error('Could not find BACKUP COVERAGE REGISTRY comment block in backup.ts');
-	process.exit(1);
-}
-
-const registry = registryMatch[0];
-
-// --- Check each key appears in the registry ---
-
-for (const key of keyEntries) {
-	if (!registry.includes(key)) {
-		console.error(
-			`Missing from BACKUP COVERAGE REGISTRY: "${key}"\n` +
-				`  Add it to the registry in backup.ts with a backup status (Yes/No) and reason.`
-		);
-		errors++;
-	}
-}
-
-// --- Also check for the manifest key ---
-
-if (!registry.includes('terminalos.manifest')) {
-	console.error(
-		'Missing from BACKUP COVERAGE REGISTRY: "terminalos.manifest"\n' +
-			'  The filesystem manifest must be listed in the registry.'
-	);
-	errors++;
-}
-
-// --- Report ---
-
-console.log(`${keyEntries.length} persistence keys checked against backup registry.`);
-
-if (errors > 0) {
-	console.error(
-		`${errors} key(s) not covered. Add them to the BACKUP COVERAGE REGISTRY in backup.ts.`
-	);
-	process.exit(1);
-} else {
-	console.log('All persistence keys are covered in backup registry.');
-}
+// Match whole keys and require an explicit decision, even for excluded credentials.
+const rows = registry.matchAll(/^\s*\*\s+(\S+)[^|\n]*\|\s*(?:Yes|No)\b/gm);
+const covered = new Set([...rows].map((row) => row[1]));
+const missing = [...entries, 'terminalos.manifest'].filter((key) => !covered.has(key));
+if (missing.length) throw Error('Missing backup coverage in backup.ts for ' + missing.join(', '));
+console.log(`${entries.length} persistence keys and manifest covered by the backup registry.`);

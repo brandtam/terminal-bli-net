@@ -10,7 +10,7 @@ function stubDom() {
 	});
 }
 
-describe('the turnstile script deadline', () => {
+describe('Turnstile client', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
@@ -28,5 +28,20 @@ describe('the turnstile script deadline', () => {
 		);
 		await vi.advanceTimersByTimeAsync(SCRIPT_TIMEOUT_MS + 1);
 		expect(await settled).toBe('Turnstile script timed out');
+	});
+
+	it('removes the container even when rendering throws', async () => {
+		const container = { style: {}, remove: vi.fn() };
+		vi.stubGlobal('document', { createElement: () => container, body: { appendChild: vi.fn() } });
+		vi.stubGlobal('window', {
+			turnstile: {
+				render() {
+					throw Error('render failed');
+				}
+			}
+		});
+		const { getTurnstileToken } = await import('./turnstile-client');
+		await expect(getTurnstileToken('site-key')).rejects.toThrow('render failed');
+		expect(container.remove).toHaveBeenCalledOnce();
 	});
 });

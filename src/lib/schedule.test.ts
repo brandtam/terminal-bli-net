@@ -60,6 +60,14 @@ describe('formatSlotTime', () => {
 // ─── New channel-based schedule functions ───────────────────────────────────
 
 describe('getSlotIndex', () => {
+	it('tracks the instant and zone across a daylight saving jump', () => {
+		const now = new Date('2026-03-08T06:59:59Z');
+		expect(getSlotIndex(now, 'America/New_York')).toBe(3);
+		now.setUTCSeconds(60);
+		expect(getSlotIndex(now, 'America/New_York')).toBe(6);
+		expect(minutesUntilSlotEnd(now, 'America/New_York')).toBe(30);
+		expect(getSlotIndex(now, 'UTC')).toBe(14);
+	});
 	it('returns 0 at midnight', () => {
 		const now = makeDate(0, 0, 0); // 00:00
 		expect(getSlotIndex(now)).toBe(0);

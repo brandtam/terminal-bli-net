@@ -69,6 +69,12 @@ export default {fetch(request){
  core.reconcile(res.reservationId,{provider:'openai',usd:0.001},date);
  sum++;
  }
+ }else if(mode==='advancing'){
+ const clock = new Date(date);
+ for(let i=0;i<10000;i++){
+ clock.setTime(date.getTime()+i);
+ sum+=getSlotIndex(clock,'Asia/Kathmandu');
+ }
  }else if(mode==='intl'){
  for(let i=0;i<10000;i++)sum+=getSlotIndex(date,'Asia/Kathmandu');
  }else{
@@ -93,13 +99,16 @@ const mf = new Miniflare(
 );
 try {
 	console.log('Standalone slot wasm bytes', readFileSync(root + '/slot.wasm').length);
-	for (const mode of ['js', 'wasm', 'intl', 'ledger']) {
+	for (const mode of ['js', 'wasm', 'intl', 'advancing', 'ledger']) {
 		const times = [];
 		for (let i = 0; i < 11; i++) {
 			const start = performance.now();
 			const result = await mf.dispatchFetch('http://bench.local/' + mode);
 			const sum = Number(await result.text());
-			assert.equal(sum, mode === 'ledger' ? 10000 : mode === 'intl' ? 320000 : 23499862);
+			assert.equal(
+				sum,
+				mode === 'ledger' ? 10000 : ['intl', 'advancing'].includes(mode) ? 320000 : 23499862
+			);
 			if (i >= 2) times.push(performance.now() - start);
 		}
 		console.log(mode, times.sort((a, b) => a - b)[4].toFixed(3), 'ms per batch');

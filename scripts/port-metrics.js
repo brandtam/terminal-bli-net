@@ -6,33 +6,32 @@ import { gzipSync } from 'node:zlib';
 const base = '5b4f58536ff1f11740fb7a7e30dec83afa519537';
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
 for (const revision of [base, 'HEAD']) {
-	const sources = git(
-		'ls-tree',
-		'-r',
-		'--name-only',
+	const counts = git(
+		'grep',
+		'-c',
+		'^',
 		revision,
 		'--',
 		'src',
 		'workers/reminder-agent/src',
 		'crates'
-	)
-		.trim()
-		.split('\n')
-		.filter(
-			(f) =>
-				!f.startsWith('src/lib/generated/') &&
-				/\.(js|ts|svelte|css|rs)$/.test(f) &&
-				!/test|spec|\.d\.ts|vitest/.test(f)
-		);
-	let lines = 0,
+	);
+	let files = 0,
+		lines = 0,
 		rust = 0;
-	for (const path of sources) {
-		const source = git('show', revision + ':' + path);
-		const count = source.split('\n').length - Number(source.endsWith('\n'));
-		if (path.endsWith('.rs')) rust += count;
-		lines += count;
+	for (const row of counts.trim().split('\n')) {
+		const [, path, n] = row.split(':');
+		if (
+			path.startsWith('src/lib/generated/') ||
+			!/\.(js|ts|svelte|css|rs)$/.test(path) ||
+			/test|spec|\.d\.ts|vitest/.test(path)
+		)
+			continue;
+		files++;
+		lines += Number(n);
+		if (path.endsWith('.rs')) rust += Number(n);
 	}
-	console.log(revision, { files: sources.length, lines, rust });
+	console.log(revision, { files, lines, rust });
 }
 const dir = '.svelte-kit/output/client/';
 const manifest = JSON.parse(readFileSync(dir + '.vite/manifest.json', 'utf8'));
