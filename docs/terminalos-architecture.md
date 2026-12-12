@@ -2,6 +2,8 @@
 
 TerminalOS is a browser-resident desktop OS. It has a real filesystem model, app install lifecycle, window manager, menu bar, dock, document routing, and app host, all running inside one SvelteKit page.
 
+[ADR 0009](adr/0009-hybrid-rust.md) describes the lazy Rust modules for Dialer transitions, indexed PNGs and backup codecs. Svelte owns rendering and TypeScript owns browser storage and Worker adapters.
+
 ## Layer Map
 
 ```

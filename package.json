@@ -38,7 +38,7 @@
 		"deploy-cloudflare:dry": "pnpm build",
 		"wasm": "node scripts/build-wasm.js",
 		"smoke:worker": "wrangler deploy --dry-run --outdir build/worker && node scripts/smoke-worker.mjs",
-		"bench:port": "node scripts/port-metrics.js && node scripts/bench-cga.js && node scripts/bench-backup.js"
+		"bench:port": "node scripts/port-metrics.js && node scripts/bench-cga.js && node scripts/bench-backup.js && node scripts/bench-worker.js"
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^0.100.1",
