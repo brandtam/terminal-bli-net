@@ -19,6 +19,8 @@ import type { TweaksState, Conversation, WindowState } from '$lib/types';
  * terminal.os.windows                  | Yes (v2)  | Window layout
  * terminal.os.session                  | No        | Per-session unique ID
  * terminal.os.firstVisit               | No        | Should reset on new device
+ * terminal.app.chatrbot.sessionToken   | No        | Device-local chat credential
+ * terminal.os.sound                    | No        | Keep mute and volume local to this device
  */
 
 // --- Backup preferences ---
