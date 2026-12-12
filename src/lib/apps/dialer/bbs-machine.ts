@@ -1019,7 +1019,7 @@ export function deliver(
 			const bodyLines =
 				file.kind === 'png'
 					? ['{C}[ IMAGE RECEIVED -- RENDERED ON YOUR SCREEN ]{/}']
-					: [renderDownloadedBody(file, response.body ?? '')];
+					: [renderBody(file.canon, response.body ?? '')];
 			return {
 				state: { ...state, screen: { id: 'files' } },
 				prints: [
@@ -1101,8 +1101,10 @@ export function deliver(
 			const previous = state.online;
 			const stocked = { ...state, online: response.online };
 			if (state.screen.id !== 'chat') return { state: stocked, prints: [] };
-			const joined = response.online.filter((h) => !previous.includes(h));
-			const left = previous.filter((h) => !response.online.includes(h));
+			const before = new Set(previous);
+			const after = new Set(response.online);
+			const joined = response.online.filter((h) => !before.has(h));
+			const left = previous.filter((h) => !after.has(h));
 			return {
 				state: stocked,
 				prints: [
@@ -1312,8 +1314,12 @@ function renderMenu(system: CanonSystem, state: MachineState): string[] {
 
 function renderSections(system: CanonSystem, state: MachineState): string[] {
 	const lines = ['', '{*W}MESSAGE BOARDS{/}', ''];
+	const counts = new Map<string, number>();
+	for (const { section } of state.topics ?? []) {
+		counts.set(section, (counts.get(section) ?? 0) + 1);
+	}
 	system.sections.forEach((sec, i) => {
-		const count = sectionTopics(state, system, i).length;
+		const count = counts.get(sec.slug) ?? 0;
 		lines.push(`  {*Y}[${i + 1}]{/} ${sec.title.padEnd(28)} ${String(count).padStart(2)} topics`);
 	});
 	lines.push('', '{W}BOARD # OR [Q] FOR MAIN MENU:{/}');
@@ -1350,16 +1356,16 @@ function renderRead(state: MachineState, s: Extract<Screen, { id: 'read' }>): st
 		`{*W}${title}{/}  (${s.post + 1}/${posts.length})`,
 		`{C}FROM: ${escapeMarkup(post.author).padEnd(20)} DATE: ${formatEraDate(post.createdAt)}{/}`,
 		`{C}--------------------------------------------------------------------------{/}`,
-		renderBody(post),
+		renderBody(post.canon, post.body),
 		'',
 		`{W}[N]ext  [P]revious  ${reply}[Q] BACK TO TOPICS:{/}`
 	];
 }
 
 /** Canon bodies color themselves; caller text is escaped and hard-wrapped. */
-function renderBody(post: LivePost): string {
-	if (post.canon) return post.body;
-	return wrapText(escapeMarkup(post.body), 78).join('\n');
+function renderBody(canon: boolean, body: string): string {
+	if (canon) return body;
+	return wrapText(escapeMarkup(body), 78).join('\n');
 }
 
 function renderComposeIntro(): string[] {
@@ -1403,12 +1409,6 @@ function renderCanonFileBody(file: CanonFile, backTo: string): string[] {
 		'',
 		`{W}[Q] BACK TO ${backTo}:{/}`
 	];
-}
-
-/** A downloaded body: canon colors itself, community text is escaped + wrapped. */
-function renderDownloadedBody(file: LiveFile, body: string): string {
-	if (file.canon) return body;
-	return wrapText(escapeMarkup(body), 78).join('\n');
 }
 
 function renderWho(state: MachineState): string[] {

@@ -1,13 +1,5 @@
-/**
- * The Autodialer — the exchange sweeper (never the "war" kind). Pure logic:
- * given a 100-number block, it decides what each number answers with. Real
- * canon carriers always surface; everything else is deterministic noise so a
- * given block reads the same every time (no Math.random — that would make a
- * sweep un-reproducible and untestable). The window plays the compressed
- * per-call audio and prints the lines; the server's one-block-a-night gate
- * decides whether a sweep is allowed at all.
- */
-import { CANON_SYSTEMS } from './content';
+/** Deterministic exchange sweeps. The window handles audio and the nightly limit. */
+import { systemByNumber } from './content';
 import { formatNumber } from './content/types';
 
 export type CallOutcome = 'VOICE' | 'BUSY' | 'NO ANSWER' | 'CARRIER';
@@ -52,7 +44,7 @@ export function sweepBlock(prefix: string): SweepResult {
 	const carriers: string[] = [];
 	for (let i = 0; i < 100; i++) {
 		const number = `${prefix}${String(i).padStart(2, '0')}`;
-		const system = CANON_SYSTEMS.find((s) => s.number === number);
+		const system = systemByNumber(number);
 		if (system) {
 			calls.push({ number, outcome: 'CARRIER', systemId: system.id });
 			carriers.push(number);
@@ -63,10 +55,7 @@ export function sweepBlock(prefix: string): SweepResult {
 	return { block: `${prefix}00-${prefix}99`, calls, carriers };
 }
 
-/**
- * The SCANLOG.TXT the window persists and the phonebook screen shows. One
- * aligned line per number, plus a header — the in-fiction artifact.
- */
+/** One line per number for the saved scan log. */
 export function scanlogLines(result: SweepResult): string[] {
 	return result.calls.map((call) => {
 		const tag = call.systemId ? 'CARRIER 2400 -- NAMED BOARD' : call.outcome;

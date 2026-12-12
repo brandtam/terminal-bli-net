@@ -247,12 +247,7 @@ export class ModemSynth {
 
 	/** A plain sine voice with declick ramps, from `t0` to `t1` (may be ∞). */
 	private tone(freq: number, t0: number, t1: number, gain: number): void {
-		const env = this.ctx.createGain();
-		env.gain.setValueAtTime(0, t0);
-		env.gain.linearRampToValueAtTime(gain, t0 + RAMP_S);
-		if (Number.isFinite(t1)) env.gain.setValueAtTime(gain, Math.max(t0 + RAMP_S, t1 - RAMP_S));
-		if (Number.isFinite(t1)) env.gain.linearRampToValueAtTime(0, t1);
-		env.connect(this.line.out);
+		const env = this.envelope(t0, t1, gain);
 		const osc = this.ctx.createOscillator();
 		osc.frequency.setValueAtTime(freq, t0);
 		osc.connect(env);
@@ -264,8 +259,10 @@ export class ModemSynth {
 		const env = this.ctx.createGain();
 		env.gain.setValueAtTime(0, t0);
 		env.gain.linearRampToValueAtTime(gain, t0 + RAMP_S);
-		env.gain.setValueAtTime(gain, Math.max(t0 + RAMP_S, t1 - RAMP_S));
-		env.gain.linearRampToValueAtTime(0, t1);
+		if (Number.isFinite(t1)) {
+			env.gain.setValueAtTime(gain, Math.max(t0 + RAMP_S, t1 - RAMP_S));
+			env.gain.linearRampToValueAtTime(0, t1);
+		}
 		env.connect(this.line.out);
 		return env;
 	}

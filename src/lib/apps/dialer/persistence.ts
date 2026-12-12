@@ -1,17 +1,9 @@
+/** TerminalFS stores portable progress and a readable phonebook. Bearer
+ * credentials stay in device storage scoped to the current disk. */
 import { readDialerLogin, writeDialerLogin } from '$lib/persistence';
-/**
- * Local progress in TerminalFS AppData (PRD persistence spec): the caller's
- * whole single-player state lives in `progress.json` under
- * /System/AppData/dialer, so it survives backup/restore with the disk and app
- * uninstall/reinstall. Corrupt JSON heals to fresh progress and the file is
- * rewritten. A human-readable PHONEBOOK.TXT is written alongside — a caller
- * browsing AppData in Finder finds an in-fiction artifact, not opaque state.
- *
- * Shared content (posts, files, scores, identity) lives in D1/R2, never here.
- */
 import type { TerminalFS } from '$lib/terminalos';
 import type { Session } from './api';
-import { CANON_SYSTEMS } from './content';
+import { systemById } from './content';
 import { formatNumber } from './content/types';
 
 const PROGRESS_FILE = 'progress.json';
@@ -89,7 +81,7 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	if (parsed) {
 		if (parsed.session) {
 			// Legacy bearers may have traveled in old backups. Keep only progress.
-			await fs.writeText(file, JSON.stringify({ ...parsed, session: null }, null, '\t'));
+			await fs.writeText(file, serializeProgress(parsed));
 		}
 		const session = sessions.has(fs)
 			? sessions.get(fs)
@@ -102,6 +94,10 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	const fresh = freshProgress();
 	await saveProgress(fs, fresh).catch(() => undefined);
 	return fresh;
+}
+
+function serializeProgress(progress: DialerProgress): string {
+	return JSON.stringify({ ...progress, session: null }, null, '\t');
 }
 
 // A slow save must not reinstate a credential after a newer save or logout.
@@ -120,7 +116,7 @@ export async function saveProgress(fs: TerminalFS, progress: DialerProgress): Pr
 	// Start both changes in one TerminalFS batch. A login change alone
 	// need not touch either file.
 	const documents = [
-		[PROGRESS_FILE, JSON.stringify({ ...progress, session: null }, null, '\t')],
+		[PROGRESS_FILE, serializeProgress(progress)],
 		[PHONEBOOK_FILE, renderPhonebook(progress)]
 	];
 	const writes = documents.map(async ([name, text]) => {
@@ -160,19 +156,15 @@ export function verifySystem(progress: DialerProgress, systemId: string): Dialer
 }
 
 function systemNumber(systemId: string): string | null {
-	return CANON_SYSTEMS.find((s) => s.id === systemId)?.number ?? null;
+	return systemById(systemId)?.number ?? null;
 }
 
 async function progressFileId(fs: TerminalFS): Promise<string | null> {
-	return fileId(fs, PROGRESS_FILE);
-}
-
-async function fileId(fs: TerminalFS, name: string): Promise<string | null> {
 	const folder = await fs.getAppDataFolder('dialer');
 	if (!folder.ok) return null;
 	const listing = await fs.listFolder(folder.value);
 	if (!listing.ok) return null;
-	const file = listing.value.find((n) => n.kind === 'file' && n.name === name);
+	const file = listing.value.find((n) => n.kind === 'file' && n.name === PROGRESS_FILE);
 	return file?.id ?? null;
 }
 
@@ -188,7 +180,7 @@ function renderPhonebook(progress: DialerProgress): string {
 		lines.push('  (none yet)');
 	} else {
 		for (const id of progress.verifiedSystems) {
-			const system = CANON_SYSTEMS.find((s) => s.id === id);
+			const system = systemById(id);
 			if (system) lines.push(`  ${formatNumber(system.number)}   ${system.name}`);
 		}
 	}
