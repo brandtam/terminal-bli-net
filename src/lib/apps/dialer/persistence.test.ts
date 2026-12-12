@@ -105,7 +105,8 @@ describe('dialer progress (AppData)', () => {
 			text: JSON.stringify({ session: SESSION })
 		});
 		const loaded = await loadProgress(fs);
-		expect(loaded.session).toEqual(SESSION);
+		expect(loaded.session).toBeNull();
+		expect(JSON.stringify(await fs.exportBackup())).not.toContain(SESSION.token);
 		expect(loaded.handle).toBe('PHREAK.99');
 		expect(loaded.foundNumbers).toEqual([]);
 	});

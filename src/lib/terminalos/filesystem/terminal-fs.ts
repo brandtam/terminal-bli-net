@@ -427,7 +427,7 @@ export class TerminalFS {
 		const snapshot = this.batchSnapshot;
 		this.batchSnapshot = null;
 		const resolvers = this.persistResolvers.splice(0);
-		const bodies = this.pendingBodies.splice(0);
+		const bodies = this.pendingBodies;
 		const events = this.pendingEvents.splice(0);
 		const gc = this.needsGc;
 		this.needsGc = false;
@@ -452,6 +452,7 @@ export class TerminalFS {
 						this.notifyChange(event.changedNodeIds, event.changedFolderIds, event.operation);
 				}
 			} finally {
+				this.pendingBodies = [];
 				// Admit earlier edits before a caller can issue its next command.
 				this.committing = null;
 				for (const resume of this.queuedEdits.splice(0)) resume();
@@ -1785,6 +1786,8 @@ export class TerminalFS {
 	}
 
 	async readBody(bodyId: BodyId): Promise<FsResult<ArrayBuffer>> {
+		const pending = this.pendingBodies.find((entry) => entry.bodyId === bodyId);
+		if (pending) return ok(pending.data.slice(0));
 		const data = await this.bodies.read(bodyId);
 		if (!data) return fail('not_found', `Body "${bodyId}" not found`);
 		return ok(data);
@@ -1817,29 +1820,37 @@ export class TerminalFS {
 	// --- Backup / Restore ---
 
 	async exportBackup(preferences?: BackupPreferences): Promise<FsResult<BackupFileV3>> {
-		const validation = validateDiskForExport(this.volume, this.nodes);
-		if (!validation.ok) return validation as FsResult<BackupFileV3>;
+		await this.flushPersist();
+		return this.checkedWrite<BackupFileV3>(async () => {
+			if (this.committing || this.batchSnapshot || this.replacing)
+				return fail('disk_busy', 'Terminal HD is changing. Retry the backup.');
+			// Hold off garbage collection while reading immutable bodies. Edits
+			// admitted during encoding belong to the next snapshot.
+			const { volume, nodes } = this.snapshotState();
+			const validation = validateDiskForExport(volume, nodes);
+			if (!validation.ok) return validation as FsResult<BackupFileV3>;
 
-		// Collect blob bytes from the body store, keyed by bodyId. Inline text
-		// rides inside the node, so only indexeddb-blob refs need exporting.
-		const bodies: Record<string, string> = Object.create(null);
-		let encode: ((data: ArrayBuffer) => string) | undefined;
-		for (const node of this.nodes.values()) {
-			if (node.flags?.hidden) continue;
-			if (node.kind !== 'file' || node.bodyRef?.kind !== 'indexeddb-blob') continue;
+			// Collect blob bytes from the body store, keyed by bodyId. Inline text
+			// rides inside the node, so only indexeddb-blob refs need exporting.
+			const bodies: Record<string, string> = Object.create(null);
+			let encode: ((data: ArrayBuffer) => string) | undefined;
+			for (const node of nodes.values()) {
+				if (node.flags?.hidden) continue;
+				if (node.kind !== 'file' || node.bodyRef?.kind !== 'indexeddb-blob') continue;
 
-			const { bodyId } = node.bodyRef;
-			if (Object.hasOwn(bodies, bodyId)) continue;
-			const data = await this.bodies.read(bodyId);
-			if (!data) {
-				return fail('not_found', `Body "${bodyId}" for "${node.name}" not found`);
+				const { bodyId } = node.bodyRef;
+				if (Object.hasOwn(bodies, bodyId)) continue;
+				const data = await this.bodies.read(bodyId);
+				if (!data) {
+					return fail('not_found', `Body "${bodyId}" for "${node.name}" not found`);
+				}
+				encode ??= await backupEncoder();
+				bodies[bodyId] = encode(data);
 			}
-			encode ??= await backupEncoder();
-			bodies[bodyId] = encode(data);
-		}
 
-		const backup = buildBackup(this.volume, this.nodes, preferences, bodies);
-		return ok(backup);
+			const backup = buildBackup(volume, nodes, preferences, bodies);
+			return ok(backup);
+		});
 	}
 
 	async validateBackup(data: unknown): Promise<FsResult<BackupRestoreResult>> {

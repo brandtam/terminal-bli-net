@@ -145,6 +145,20 @@ describe('login', () => {
 });
 
 describe('sessions', () => {
+	it('refuses pre-upgrade portable bearers even before their sliding expiry', async () => {
+		const db = env.DIALER_DB;
+		const { sha256Base64Url } = await import('../encoding');
+		await registerCaller(db, 'LEGACY', 'correct-horse', null, NOW);
+		await db
+			.prepare(
+				'INSERT INTO sessions (token_hash, handle, created_at, expires_at) VALUES (?, ?, ?, ?)'
+			)
+			.bind(await sha256Base64Url('old-token'), 'LEGACY', 1, 4102444800)
+			.run();
+		expect(await validateSession(db, 'old-token', NOW)).toBeNull();
+		expect(await mintSocketTicket(db, 'foundry', 'old-token', NOW)).toBeNull();
+	});
+
 	it('mints a token that validates back to the handle', async () => {
 		await registerCaller(env.DIALER_DB, 'MINTY', 'correct-horse', null, NOW);
 		const session = await mintSession(env.DIALER_DB, 'MINTY', NOW);

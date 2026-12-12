@@ -288,3 +288,38 @@ it('keeps an edit queued during save ahead of a follow-up from the first caller'
 	expect(await fs.getNode(id)).toMatchObject({ value: { bodyRef: { text: 'three' } } });
 	fs.destroy();
 });
+
+it('reads queued recordings and exports a committed snapshot during a save', async () => {
+	const fs = TerminalFS.createCleanDisk();
+	const saving = fs.createBlobFile(DOCUMENTS_ID, 'pending', new Uint8Array([42]).buffer, {});
+	const file = [...fs.getAllNodes().values()].find((n) => n.name === 'pending');
+	if (file?.kind !== 'file' || file.bodyRef?.kind !== 'indexeddb-blob') throw Error();
+	const { bodyId } = file.bodyRef;
+	const read = fs.readBody(bodyId);
+	const backup = await fs.exportBackup();
+	expect((await saving).ok).toBe(true);
+	expect(await read).toEqual({ ok: true, value: new Uint8Array([42]).buffer });
+	expect(backup.ok && backup.value.bodies[bodyId]).toBe('Kg==');
+});
+
+it('opens a legacy disk missing the AppData container and shares its login scope', async () => {
+	const fs = TerminalFS.createCleanDisk();
+	await fs.getAppDataFolder('dialer');
+	let raw = JSON.stringify({
+		volume: fs.getVolume(),
+		nodes: [...fs.getAllNodes().values()].filter((n) => n.id !== APPDATA_ID)
+	});
+	vi.stubGlobal('localStorage', {
+		getItem: () => raw,
+		setItem: (_: string, value: string) => {
+			raw = value;
+		}
+	});
+	const first = await TerminalFS.open(new LocalStorageManifestStore());
+	const second = await TerminalFS.open(new LocalStorageManifestStore());
+	expect(first.localScope).toBeTruthy();
+	expect(second.localScope).toBe(first.localScope);
+	expect(first.getAllNodes().has(APPDATA_ID)).toBe(true);
+	first.destroy();
+	second.destroy();
+});

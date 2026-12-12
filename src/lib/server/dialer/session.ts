@@ -3,7 +3,7 @@
  * Opaque bearer sessions (architecture item 4): 32 random bytes base64url; D1
  * stores only the SHA-256, so a leaked database can't mint valid tokens.
  * 30-day sliding expiry, bumped at most once a day so a busy caller doesn't
- * write on every request. The client keeps the token in memory.
+ * write on every request. The client keeps the token outside portable progress.
  */
 import { epochSeconds } from './auth';
 import { bytesToBase64Url, sha256Base64Url } from './encoding';
@@ -11,6 +11,12 @@ import { bytesToBase64Url, sha256Base64Url } from './encoding';
 const SESSION_TTL_S = 30 * 24 * 60 * 60;
 const BUMP_INTERVAL_S = 24 * 60 * 60;
 const TOKEN_BYTES = 32;
+
+// Old hashes may correspond to credentials in portable backups. Never accept
+// or renew those rows. They expire through the normal session sweep.
+function sessionDigest(token: string) {
+	return sha256Base64Url('dialer:device:v2:' + token);
+}
 
 export interface MintedSession {
 	token: string;
@@ -29,7 +35,7 @@ export async function mintSession(
 		.prepare(
 			'INSERT INTO sessions (token_hash, handle, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)'
 		)
-		.bind(await sha256Base64Url(token), handle, nowS, expiresAt)
+		.bind(await sessionDigest(token), handle, nowS, expiresAt)
 		.run();
 	return { token, expiresAt };
 }
@@ -41,7 +47,7 @@ export async function validateSession(
 	now: Date
 ): Promise<string | null> {
 	if (!token) return null;
-	const tokenHash = await sha256Base64Url(token);
+	const tokenHash = await sessionDigest(token);
 	const row = await db
 		.prepare('SELECT handle, expires_at FROM sessions WHERE token_hash = ?1')
 		.bind(tokenHash)
@@ -76,7 +82,7 @@ export async function mintSocketTicket(
 				`INSERT INTO socket_tickets(ticket_hash, session_hash, board, expires_at)
 			SELECT ?1, token_hash, ?2, ?3 FROM sessions WHERE token_hash = ?4 AND expires_at > ?5`
 			)
-			.bind(await sha256Base64Url(ticket), board, nowS + 30, await sha256Base64Url(token), nowS)
+			.bind(await sha256Base64Url(ticket), board, nowS + 30, await sessionDigest(token), nowS)
 	]);
 	return insert.meta.changes === 1 ? ticket : null;
 }

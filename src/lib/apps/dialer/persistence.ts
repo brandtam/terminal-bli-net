@@ -88,8 +88,7 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	const parsed = parseProgress(text);
 	if (parsed) {
 		if (parsed.session) {
-			// Upgrade a local legacy login once. Imported disks are already scrubbed.
-			remember(fs, parsed.session);
+			// Legacy bearers may have traveled in old backups. Keep only progress.
 			await fs.writeText(file, JSON.stringify({ ...parsed, session: null }, null, '\t'));
 		}
 		const session = sessions.has(fs)
@@ -107,12 +106,12 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 
 export async function saveProgress(fs: TerminalFS, progress: DialerProgress): Promise<void> {
 	const scope = fs.localScope;
-	remember(fs, progress.session);
 	const folder = await fs.getAppDataFolder('dialer');
 	if (!folder.ok) throw new Error(folder.error.message);
 	const listing = await fs.listFolder(folder.value);
 	if (!listing.ok) throw new Error(listing.error.message);
 	if (scope !== fs.localScope) throw new Error('Disk replaced');
+	remember(fs, progress.session);
 	// Start both changes in one TerminalFS batch. A login change alone
 	// need not touch either file.
 	const documents = [
