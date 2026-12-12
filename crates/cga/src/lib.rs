@@ -28,12 +28,12 @@ pub fn palette() -> Vec<u8> {
 }
 
 #[wasm_bindgen]
-pub fn nearest(r: i32, g: i32, b: i32) -> u8 {
-    let mut best = i32::MAX;
+pub fn nearest(r: f64, g: f64, b: f64) -> u8 {
+    let mut best = f64::INFINITY;
     let mut index = 0;
     for (i, &[cr, cg, cb]) in COLORS.iter().enumerate() {
         let distance =
-            (r - i32::from(cr)).pow(2) + (g - i32::from(cg)).pow(2) + (b - i32::from(cb)).pow(2);
+            (r - f64::from(cr)).powi(2) + (g - f64::from(cg)).powi(2) + (b - f64::from(cb)).powi(2);
         if distance < best {
             best = distance;
             index = i as u8;
@@ -48,7 +48,7 @@ pub fn dither(rgba: &[u8], width: usize) -> Vec<u8> {
     for (y, row) in rgba.chunks_exact(width * 4).enumerate() {
         for (x, pixel) in row.chunks_exact(4).enumerate() {
             let offset = BAYER[(y % 4) * 4 + x % 4] * 4 - 32;
-            let adjust = |c: u8| (i32::from(c) + offset).clamp(0, 255);
+            let adjust = |c: u8| f64::from((i32::from(c) + offset).clamp(0, 255));
             out.push(nearest(
                 adjust(pixel[0]),
                 adjust(pixel[1]),
