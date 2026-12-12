@@ -53,19 +53,29 @@ describe('streamCompletion', () => {
 	});
 
 	describe('AnthropicProvider', () => {
-		it('omits incomplete final usage so the reservation stays charged', async () => {
-			const handlers: Record<string, (arg?: unknown) => void> = {};
-			mockAnthropicMessagesStream.mockReturnValue({
-				on(event: string, handler: (arg?: unknown) => void) {
-					handlers[event] = handler;
-				}
-			});
-			const { streamCompletion } = await import('./llm');
-			const stream = await streamCompletion({ systemPrompt: 'test', messages: [], apiKey: 'test' });
-			handlers.finalMessage({ usage: { output_tokens: 1 } });
-			handlers.end();
-			expect(await collectChunks(stream)).toEqual([{ type: 'done', tokenCount: 0 }]);
-		});
+		it.each([
+			{ output_tokens: 1 },
+			{ input_tokens: 1, output_tokens: 1, cache_read_input_tokens: NaN }
+		])(
+			'omits incomplete or invalid final usage so the reservation stays charged (%j)',
+			async (usage) => {
+				const handlers: Record<string, (arg?: unknown) => void> = {};
+				mockAnthropicMessagesStream.mockReturnValue({
+					on(event: string, handler: (arg?: unknown) => void) {
+						handlers[event] = handler;
+					}
+				});
+				const { streamCompletion } = await import('./llm');
+				const stream = await streamCompletion({
+					systemPrompt: 'test',
+					messages: [],
+					apiKey: 'test'
+				});
+				handlers.finalMessage({ usage });
+				handlers.end();
+				expect(await collectChunks(stream)).toEqual([{ type: 'done', tokenCount: 0 }]);
+			}
+		);
 
 		it('ignores end and late text after error and emits only one usage record', async () => {
 			const handlers: Record<string, (arg?: unknown) => void> = {};

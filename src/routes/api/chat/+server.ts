@@ -1,3 +1,4 @@
+import { readRequestJson } from '$lib/server/request-json';
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { streamCompletion, defaultModelFor, isLlmProvider } from '$lib/server/llm';
@@ -11,8 +12,7 @@ import type {
 } from '$lib/server/spend-ledger';
 import { evaluateChatGate } from '$lib/server/turnstile';
 import { loadContentCatalog } from '$lib/server/content-catalog';
-import { validateTimezone } from '$lib/server/subscription';
-import { createChatSession } from '$lib/server/chat-session';
+import { createChatSession, validateChatTimezone } from '$lib/server/chat-session';
 import type { ChatMessage, LlmProvider, LlmTokenUsage, TextChunk } from '$lib/types';
 import type { LlmProviderConfig } from '$lib/server/llm';
 
@@ -275,7 +275,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	let body: unknown;
 	try {
-		body = await request.json();
+		body = await readRequestJson(request);
 	} catch {
 		throw error(400, 'Invalid JSON body');
 	}
@@ -302,7 +302,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const messages = validateMessages(rawMessages);
 	let timezone: string;
 	try {
-		timezone = validateTimezone(rawTimezone);
+		timezone = validateChatTimezone(rawTimezone);
 	} catch (e) {
 		throw error(400, e instanceof Error ? e.message : 'timezone is invalid');
 	}

@@ -356,7 +356,9 @@ export class LedgerCore {
 			if (!this.commitExpired && res.expiresAt <= now.getTime()) continue;
 			activeReservations++;
 			if (res.dayKey === dayKey) reservedUsd += res.usd;
-			if (res.monthKey === monthKey) monthly[res.provider].reservedUsd += res.usd;
+			if (res.monthKey === monthKey && Object.hasOwn(monthly, res.provider)) {
+				monthly[res.provider].reservedUsd += res.usd;
+			}
 		}
 
 		return {

@@ -57,8 +57,8 @@ function localMinutes(now: Date, zone?: string): number {
 	const instant = now.getTime();
 	if (cached.instant !== instant) {
 		const parts = cached.formatter.formatToParts(now);
-		const hour = Number(parts.find((p) => p.type === 'hour')?.value);
-		const minute = Number(parts.find((p) => p.type === 'minute')?.value);
+		const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0) % 24;
+		const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
 		cached.minutes = hour * 60 + minute;
 		cached.instant = instant;
 	}

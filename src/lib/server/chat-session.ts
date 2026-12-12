@@ -1,6 +1,7 @@
 import type { Bot, Channel, ChannelSlot, Show } from '$lib/types';
 import { getSlotIndex } from '$lib/schedule';
 import { promptForSlot } from './prompt';
+export { validateTimezone as validateChatTimezone } from './subscription';
 
 export interface AiringSlot {
 	channel: Channel;

@@ -234,8 +234,8 @@ async function streamAnthropicCompletion(
 						model,
 						inputTokens: usageDetails.input_tokens,
 						outputTokens: usageDetails.output_tokens,
-						cacheCreationInputTokens: usageDetails.cache_creation_input_tokens || undefined,
-						cacheReadInputTokens: usageDetails.cache_read_input_tokens || undefined
+						cacheCreationInputTokens: usageDetails.cache_creation_input_tokens ?? undefined,
+						cacheReadInputTokens: usageDetails.cache_read_input_tokens ?? undefined
 					};
 				});
 

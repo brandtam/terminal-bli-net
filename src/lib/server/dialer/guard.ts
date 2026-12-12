@@ -3,6 +3,7 @@
  * only +server.ts files may use it — the worker entry graph (cron dispatch, DO
  * barrel) stays on env.ts and friends.
  */
+import { readRequestJson } from '../request-json';
 import { error } from '@sveltejs/kit';
 import { isForcedLocal, type DialerEnv } from './env';
 import { validateSession } from './session';
@@ -37,7 +38,7 @@ export async function withBoardNode<T>(run: () => Promise<T>): Promise<T> {
 }
 
 export async function readDialerBody(request: Request): Promise<Record<string, unknown>> {
-	const body: unknown = await request.json().catch(() => null);
+	const body: unknown = await readRequestJson(request).catch(() => null);
 	if (!body || typeof body !== 'object' || Array.isArray(body)) throw error(400, 'BAD REQUEST');
 	return body as Record<string, unknown>;
 }

@@ -1,3 +1,5 @@
+import { readRequestJson } from './request-json';
+
 const MAX_SUBSCRIPTIONS = 50;
 
 export interface SubscribePayload {
@@ -62,7 +64,7 @@ export function parseSubscribePayload(raw: unknown): SubscribePayload {
 export async function readSubscription(request: Request): Promise<SubscribePayload> {
 	let raw: unknown;
 	try {
-		raw = await request.json();
+		raw = await readRequestJson(request);
 	} catch {
 		throw new Error('Invalid JSON body');
 	}

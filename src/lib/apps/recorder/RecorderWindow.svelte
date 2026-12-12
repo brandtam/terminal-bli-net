@@ -119,6 +119,8 @@
 			}
 		}
 
+		clearPlayback();
+		const request = playbackRequest;
 		const session = recorder;
 		session.ondataavailable = (e) => {
 			if (e.data.size > 0) chunks.push(e.data);
@@ -154,8 +156,6 @@
 		isRecording = true;
 		recorderState.recording = true;
 		elapsed = 0;
-		clearPlayback();
-		const request = playbackRequest;
 
 		timerInterval = setInterval(() => {
 			elapsed = ++duration;

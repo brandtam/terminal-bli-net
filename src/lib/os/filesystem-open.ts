@@ -11,9 +11,10 @@ export type FilesystemOpenRouter = {
 export function resolveFilesystemNode(
 	node: FsNode,
 	lookup: FilesystemOpenRouter['resolveAlias'],
-	seen = new Set<string>()
+	seen?: Set<string>
 ): FsFile | FsFolder | null {
 	while (node.kind === 'alias') {
+		seen ??= new Set();
 		if (seen.has(node.id)) return null;
 		seen.add(node.id);
 		const target = lookup(node);
