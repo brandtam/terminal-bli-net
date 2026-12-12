@@ -15,7 +15,7 @@
 		RECORDINGS_ID,
 		TRASH_ID
 	} from '$lib/terminalos';
-	import type { FsFile, FsNode, FsAlias } from '$lib/terminalos';
+	import type { FsNode, FsAlias } from '$lib/terminalos';
 	import { createFolderView } from '$lib/terminalos';
 	import { resolveWindow } from '$lib/os/window-host';
 	import Window from './Window.svelte';
@@ -30,7 +30,7 @@
 	import { getAppIconKind, getAppIconSprite } from '$lib/terminalos/apps/app-install';
 	import { matchWindow } from '$lib/terminalos/apps/app-catalog';
 	import { vcrPrefs } from '$lib/apps/vcr/vcr-prefs.svelte';
-	import { openFilesystemNode } from '$lib/os/filesystem-open';
+	import { openFilesystemNode, resolveFilesystemNode } from '$lib/os/filesystem-open';
 	import {
 		canDragFilesystemNode,
 		canDropFilesystemNode,
@@ -63,52 +63,17 @@
 	let desktopDropActive = $state(false);
 	let trashDropActive = $state(false);
 
-	function resolveAliasSync(node: FsNode, seen: readonly string[] = []): FsNode | null {
-		if (node.kind !== 'alias') return null;
-		const alias = node as FsAlias;
-		if (seen.includes(alias.id)) return null;
-		const visited = [...seen, alias.id];
-		const target = terminalFs.peekNode(alias.target.nodeId);
-		if (!target) return null;
-		if (target.kind === 'alias') return resolveAliasSync(target, visited);
-		return target;
-	}
+	const lookupAlias = (alias: FsAlias) => terminalFs.peekNode(alias.target.nodeId) ?? null;
 
 	function openDesktopNode(node: FsNode) {
 		openFilesystemNode(node, {
-			resolveAlias: (alias) => resolveAliasSync(alias),
+			resolveAlias: lookupAlias,
 			openFolder: (folder) => {
 				os.openFolder(folder.id);
 			},
 			launchApp: (appId) => os.launchApp(appId),
 			openDocument: (file) => os.openDocument(file)
 		});
-	}
-
-	function desktopIconKind(node: FsNode): string {
-		if (node.kind === 'alias') {
-			const target = resolveAliasSync(node);
-			if (target) return desktopIconKind(target);
-			return 'doc';
-		}
-		if (node.kind === 'file') {
-			const file = node as FsFile;
-			if (file.appId) return getAppIconKind(file.appId);
-			return 'doc';
-		}
-		return 'doc';
-	}
-
-	// App-supplied sprite (manifest iconSprite); wins over the kind in PixelIcon.
-	function desktopIconSprite(node: FsNode): string[] | undefined {
-		if (node.kind === 'alias') {
-			const target = resolveAliasSync(node);
-			return target ? desktopIconSprite(target) : undefined;
-		}
-		if (node.kind === 'file' && (node as FsFile).appId) {
-			return getAppIconSprite((node as FsFile).appId!);
-		}
-		return undefined;
 	}
 
 	let deskCtxNode = $state<FsNode | null>(null);
@@ -497,6 +462,8 @@
 
 				<div class="desktop-icons right">
 					{#each desktopView?.items ?? [] as node (node.id)}
+						{@const iconTarget = resolveFilesystemNode(node, lookupAlias)}
+						{@const iconApp = iconTarget?.kind === 'file' ? iconTarget.appId : undefined}
 						<DesktopIcon
 							label={node.name}
 							alias={node.kind === 'alias'}
@@ -510,7 +477,10 @@
 							ondragstart={(e) => handleDesktopDragStart(e, node)}
 							ondragend={clearDropTarget}
 						>
-							<PixelIcon kind={desktopIconKind(node)} sprite={desktopIconSprite(node)} />
+							<PixelIcon
+								kind={iconApp ? getAppIconKind(iconApp) : 'doc'}
+								sprite={iconApp ? getAppIconSprite(iconApp) : undefined}
+							/>
 						</DesktopIcon>
 					{/each}
 					<DesktopIcon

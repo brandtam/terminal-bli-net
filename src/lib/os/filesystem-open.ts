@@ -7,24 +7,29 @@ export type FilesystemOpenRouter = {
 	openDocument: (file: FsFile) => void;
 };
 
-/**
- * Shared Finder/Desktop open policy. Callers still decide how folders behave
- * in their context, but app files launch apps and every non-app file enters
- * LaunchServices through os.openDocument.
- */
-export function openFilesystemNode(
+// Icons and opens follow the same alias chain, including deep or cyclic imports.
+export function resolveFilesystemNode(
 	node: FsNode,
-	router: FilesystemOpenRouter,
+	lookup: FilesystemOpenRouter['resolveAlias'],
 	seen = new Set<string>()
-): void {
-	if (node.kind === 'alias') {
-		if (seen.has(node.id)) return;
+): FsFile | FsFolder | null {
+	while (node.kind === 'alias') {
+		if (seen.has(node.id)) return null;
 		seen.add(node.id);
-		const target = router.resolveAlias(node);
-		if (target) openFilesystemNode(target, router, seen);
-		return;
+		const target = lookup(node);
+		if (!target) return null;
+		node = target;
 	}
+	return node;
+}
 
+export function openFilesystemNode(
+	input: FsNode,
+	router: FilesystemOpenRouter,
+	seen?: Set<string>
+): void {
+	const node = resolveFilesystemNode(input, router.resolveAlias, seen);
+	if (!node) return;
 	if (node.kind === 'folder') {
 		router.openFolder(node);
 		return;

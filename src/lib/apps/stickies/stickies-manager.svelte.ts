@@ -1,7 +1,6 @@
 import type { TerminalFS } from '$lib/terminalos/filesystem/terminal-fs';
 import type { FsNode } from '$lib/terminalos/filesystem/types';
 import { DOCUMENTS_ID } from '$lib/terminalos/filesystem/well-known-ids';
-import { untitledDocumentName } from '../untitled-document';
 import type { StickyNote } from './types';
 
 /** Default note color (yellow) — the seed and any unparseable file fall back here. */
@@ -36,7 +35,7 @@ export function stickyFromFile(f: Readonly<FsNode> | null | undefined): StickyNo
  * reads notes straight from the filesystem, and each open window views its file.
  */
 export async function createStickyNote(fs: TerminalFS): Promise<string> {
-	const name = untitledDocumentName(fs, 'Untitled Note');
+	const name = fs.availableName(DOCUMENTS_ID, 'Untitled Note');
 	const data = JSON.stringify({ title: '', body: '', color: DEFAULT_COLOR });
 	const result = await fs.createFile(DOCUMENTS_ID, name, {
 		appId: 'stickies',

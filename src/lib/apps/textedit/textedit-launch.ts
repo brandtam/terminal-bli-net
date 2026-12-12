@@ -1,7 +1,6 @@
 import type { AppLaunchHandler } from '$lib/terminalos/apps/app-manifest';
 import type { FsFile } from '$lib/terminalos/filesystem/types';
 import { DOCUMENTS_ID } from '$lib/terminalos/filesystem/well-known-ids';
-import { untitledDocumentName } from '../untitled-document';
 
 async function textEditFiles(fs: Parameters<AppLaunchHandler>[0]['fs']): Promise<FsFile[]> {
 	const listed = await fs.listFolder(DOCUMENTS_ID);
@@ -22,7 +21,7 @@ async function openNamedTextFile(
 
 export const launchTextEdit: AppLaunchHandler = async (ctx, payload) => {
 	if (payload?.action === 'new') {
-		const name = untitledDocumentName(ctx.fs, 'Untitled', '.txt');
+		const name = ctx.fs.availableName(DOCUMENTS_ID, 'Untitled', '.txt');
 		const result = await ctx.fs.createTextFile(DOCUMENTS_ID, name, '');
 		if (result.ok) ctx.os.openDocument(result.value);
 		return;

@@ -1,0 +1,27 @@
+.window-content.prefs-content {
+	padding: 14px;
+	font-family: var(--brand-font-body, 'VT323', monospace);
+	font-size: 18px;
+	line-height: 1.35;
+}
+.prefs-content .prefs-heading {
+	font-family: var(--brand-font-display, 'Press Start 2P', monospace);
+	font-size: 11px;
+	margin: 0 0 14px;
+	font-weight: normal;
+}
+.prefs-content .pref-row {
+	margin-bottom: 14px;
+	border-bottom: 1px solid var(--paper-soft);
+	padding-bottom: 12px;
+}
+.prefs-content .pref-label {
+	font-family: var(--brand-font-display, 'Press Start 2P', monospace);
+	font-size: 9px;
+	margin-bottom: 6px;
+}
+.prefs-content .pref-hint {
+	opacity: 0.6;
+	font-size: 14px;
+	margin-top: 4px;
+}

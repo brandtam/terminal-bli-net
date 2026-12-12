@@ -675,17 +675,17 @@ export class TerminalFS {
 
 	// --- Mutations ---
 
-	private copyName(parentId: NodeId, name: string): string {
+	availableName(parentId: NodeId, base: string, extension = ''): string {
+		const first = base + extension;
+		if (!this.exists(parentId, first)) return first;
 		const names = new Set<string>();
 		for (const node of this.nodes.values()) {
 			if (node.parentId === parentId) names.add(normalizeNameForComparison(node.name));
 		}
-		const base = name + ' copy';
-		let candidate = base;
-		for (let i = 2; names.has(normalizeNameForComparison(candidate)); i++) {
-			candidate = base + ' ' + i;
+		for (let suffix = 2; ; suffix++) {
+			const candidate = base + ' ' + suffix + extension;
+			if (!names.has(normalizeNameForComparison(candidate))) return candidate;
 		}
-		return candidate;
 	}
 
 	/** Check whether a node is protected or system-flagged. */
@@ -1106,7 +1106,7 @@ export class TerminalFS {
 		const topNode = {
 			...node,
 			id: generateUniqueId(),
-			name: this.copyName(parentId, node.name),
+			name: this.availableName(parentId, node.name + ' copy'),
 			createdAt: now,
 			updatedAt: now
 		};
