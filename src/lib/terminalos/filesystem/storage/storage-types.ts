@@ -6,8 +6,11 @@ export type BodyEntry = {
 };
 
 export interface ManifestStore {
+	/** Revision observed by the last successful load or save, used under the disk lock. */
+	readonly lastRevision?: string | null;
+	revision?(): string | null;
 	load(): Promise<{ volume: TerminalVolume; nodes: FsNode[] } | null>;
-	save(volume: TerminalVolume, nodes: FsNode[]): Promise<FsResult<void>>;
+	save(volume: TerminalVolume, nodes: FsNode[], expected?: string | null): Promise<FsResult<void>>;
 	clear(): Promise<void>;
 }
 
@@ -23,6 +26,10 @@ export interface BodyStore {
 
 /** In-memory implementation for testing. */
 export class InMemoryManifestStore implements ManifestStore {
+	lastRevision: string | null = null;
+	revision() {
+		return this.lastRevision;
+	}
 	private data: { volume: TerminalVolume; nodes: FsNode[] } | null = null;
 
 	async load() {
@@ -30,10 +37,12 @@ export class InMemoryManifestStore implements ManifestStore {
 	}
 	async save(volume: TerminalVolume, nodes: FsNode[]): Promise<FsResult<void>> {
 		this.data = { volume, nodes };
+		this.lastRevision = String(Number(this.lastRevision) + 1);
 		return { ok: true as const, value: undefined };
 	}
 	async clear() {
 		this.data = null;
+		this.lastRevision = null;
 	}
 }
 

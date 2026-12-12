@@ -1,7 +1,10 @@
 import type { ManifestStore } from './storage-types';
 import type { TerminalVolume, FsNode, FsResult } from '../types';
 import { fsNodeSchema, terminalVolumeSchema } from '../schemas';
+import { diskGraphError } from '../disk-graph';
+import { ROOT_ID } from '../well-known-ids';
 import { ok, fail } from '../errors';
+import { generateUniqueId } from '../names';
 import { z } from 'zod';
 
 const STORAGE_KEY = 'terminalos.manifest';
@@ -12,23 +15,40 @@ const manifestSchema = z.object({
 });
 
 export class LocalStorageManifestStore implements ManifestStore {
-	async load(): Promise<{ volume: TerminalVolume; nodes: FsNode[] } | null> {
-		try {
-			const raw = localStorage.getItem(STORAGE_KEY);
-			if (!raw) return null;
-			const parsed = JSON.parse(raw);
-			const result = manifestSchema.safeParse(parsed);
-			if (!result.success) return null;
-			return result.data as { volume: TerminalVolume; nodes: FsNode[] };
-		} catch {
-			return null;
-		}
+	// Exact bytes also detect external edits and legacy manifests without a counter.
+	lastRevision: string | null = null;
+	revision() {
+		return localStorage.getItem(STORAGE_KEY);
 	}
 
-	async save(volume: TerminalVolume, nodes: FsNode[]): Promise<FsResult<void>> {
+	async load(): Promise<{ volume: TerminalVolume; nodes: FsNode[] } | null> {
+		const raw = this.revision();
+		if (raw === null) {
+			this.lastRevision = null;
+			return null;
+		}
+		const disk = manifestSchema.parse(JSON.parse(raw)) as {
+			volume: TerminalVolume;
+			nodes: FsNode[];
+		};
+		const error = diskGraphError(disk.volume.id, disk.nodes);
+		if (error || disk.volume.rootNodeId !== ROOT_ID)
+			throw new Error(error ?? 'Invalid volume root');
+		this.lastRevision = raw;
+		return disk;
+	}
+
+	async save(
+		volume: TerminalVolume,
+		nodes: FsNode[],
+		expected?: string | null
+	): Promise<FsResult<void>> {
 		try {
-			const data = JSON.stringify({ volume, nodes });
+			if (expected !== undefined && this.revision() !== expected)
+				return fail('disk_busy', 'Terminal HD changed in another tab');
+			const data = JSON.stringify({ volume, nodes, revision: generateUniqueId() });
 			localStorage.setItem(STORAGE_KEY, data);
+			this.lastRevision = data;
 			return ok(undefined);
 		} catch (e) {
 			return fail('quota_exceeded', 'Failed to save manifest to localStorage', e);

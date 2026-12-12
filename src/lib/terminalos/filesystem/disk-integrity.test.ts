@@ -150,3 +150,61 @@ it('refreshes ownership on a freshly initialized tab and rejects stale edits eve
 	expect(disk.exists(DOCUMENTS_ID, 'lost')).toBe(false);
 	for (const fs of [a, b, stale, disk]) fs.destroy();
 });
+
+it('delivers every operation in a shared revision to remote watchers', async () => {
+	const manifest = new InMemoryManifestStore();
+	const channels: BroadcastChannel[] = [];
+	vi.stubGlobal(
+		'BroadcastChannel',
+		class {
+			constructor() {
+				channels.push(this as unknown as BroadcastChannel);
+			}
+			postMessage(data: unknown) {
+				channels[0].onmessage?.(new MessageEvent('message', { data }));
+			}
+			close() {}
+		}
+	);
+	const receiver = await TerminalFS.open(manifest);
+	const sender = await TerminalFS.open(manifest);
+	const events: string[] = [];
+	receiver.watch((e) => events.push(e.operation));
+	await Promise.all([sender.buyApp('tvguide'), sender.createFolder(DOCUMENTS_ID, 'shared')]);
+	await vi.waitFor(() => expect(events).toEqual(['buy_app', 'create_folder']));
+	expect(receiver.isAppOwned('tvguide')).toBe(true);
+	expect(receiver.exists(DOCUMENTS_ID, 'shared')).toBe(true);
+	sender.destroy();
+	receiver.destroy();
+});
+
+it('holds the writer lock through a delayed save and refuses a competing stale commit', async () => {
+	vi.stubGlobal('BroadcastChannel', undefined);
+	const manifest = new InMemoryManifestStore();
+	const first = await TerminalFS.open(manifest);
+	const second = await TerminalFS.open(manifest);
+	const save = manifest.save.bind(manifest);
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const writes = vi.spyOn(manifest, 'save').mockImplementationOnce(async (...args) => {
+		await gate;
+		return save(...args);
+	});
+	const purchase = first.buyApp('tvguide');
+	const flush = first.flushPersist();
+	const edit = second.createFolder(DOCUMENTS_ID, 'stale');
+	const competing = second.flushPersist();
+	await vi.waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+	expect(await first.createFolder(DOCUMENTS_ID, 'during')).toMatchObject({
+		ok: false,
+		error: { code: 'disk_busy' }
+	});
+	release();
+	await Promise.all([flush, competing]);
+	expect((await purchase).ok).toBe(true);
+	expect(await edit).toMatchObject({ ok: false, error: { code: 'disk_busy' } });
+	expect(writes).toHaveBeenCalledTimes(1);
+	expect((await manifest.load())?.volume.ownedApps).toContain('tvguide');
+});
