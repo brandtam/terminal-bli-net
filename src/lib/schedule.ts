@@ -20,18 +20,7 @@ export function formatTimeUntil(minutes: number): string {
  * Reads the minute the same tz-aware way getSlotIndex does, not getMinutes().
  */
 export function minutesUntilSlotEnd(now: Date, timezone?: string): number {
-	let minute: number;
-	if (timezone) {
-		const opts: Intl.DateTimeFormatOptions = {
-			minute: '2-digit',
-			hour12: false,
-			timeZone: timezone
-		};
-		const parts = new Intl.DateTimeFormat('en-US', opts).formatToParts(now);
-		minute = parseInt(parts.find((p) => p.type === 'minute')?.value ?? '0');
-	} else {
-		minute = now.getMinutes();
-	}
+	const { minute } = localTime(now, timezone);
 	return 30 - (minute % 30);
 }
 
@@ -57,27 +46,30 @@ export function formatSlotTime(start: string, duration: number): string {
  * Slot 0 = 00:00–00:29, Slot 1 = 00:30–00:59, ..., Slot 47 = 23:30–23:59.
  */
 export function getSlotIndex(now: Date, timezone?: string): number {
-	let hour: number;
-	let minute: number;
-
-	if (timezone) {
-		const opts: Intl.DateTimeFormatOptions = {
-			hour: '2-digit',
-			minute: '2-digit',
-			hour12: false,
-			timeZone: timezone
-		};
-		const parts = new Intl.DateTimeFormat('en-US', opts).formatToParts(now);
-		hour = parseInt(parts.find((p) => p.type === 'hour')?.value ?? '0');
-		minute = parseInt(parts.find((p) => p.type === 'minute')?.value ?? '0');
-		// Intl can return hour=24 for midnight in some locales; normalize
-		if (hour === 24) hour = 0;
-	} else {
-		hour = now.getHours();
-		minute = now.getMinutes();
-	}
-
+	const { hour, minute } = localTime(now, timezone);
 	return hour * 2 + Math.floor(minute / 30);
+}
+
+// One active zone per realm. Untrusted timezone strings cannot grow a cache.
+let cached: { zone: string; formatter: Intl.DateTimeFormat } | undefined;
+function localTime(now: Date, zone?: string) {
+	if (!zone) return { hour: now.getHours(), minute: now.getMinutes() };
+	if (cached?.zone !== zone) {
+		cached = {
+			zone,
+			formatter: new Intl.DateTimeFormat('en-US', {
+				hour: '2-digit',
+				minute: '2-digit',
+				hourCycle: 'h23',
+				timeZone: zone
+			})
+		};
+	}
+	const parts = cached.formatter.formatToParts(now);
+	return {
+		hour: Number(parts.find((p) => p.type === 'hour')?.value ?? 0) % 24,
+		minute: Number(parts.find((p) => p.type === 'minute')?.value ?? 0)
+	};
 }
 
 /**

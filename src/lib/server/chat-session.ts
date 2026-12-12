@@ -1,6 +1,6 @@
 import type { Bot, Channel, ChannelSlot, Show } from '$lib/types';
-import { getCurrentSlot } from '$lib/schedule';
-import { buildSystemPrompt } from './prompt';
+import { getSlotIndex } from '$lib/schedule';
+import { promptForSlot } from './prompt';
 
 export interface AiringSlot {
 	channel: Channel;
@@ -38,8 +38,9 @@ export function findAiringSlotForShow(
 	now: Date,
 	timezone: string
 ): AiringSlot | null {
+	const index = getSlotIndex(now, timezone);
 	for (const channel of channels) {
-		const slot = getCurrentSlot(channel, now, timezone);
+		const slot = channel.schedule[index];
 		if (slot?.showSlug === showSlug) {
 			return { channel, slot };
 		}
@@ -84,6 +85,6 @@ export function createChatSession({
 		status: 200,
 		show,
 		airing,
-		systemPrompt: buildSystemPrompt(bot.prompt, show.slug, channels, shows, now, timezone)
+		systemPrompt: promptForSlot(bot.prompt, show, airing.slot)
 	};
 }
