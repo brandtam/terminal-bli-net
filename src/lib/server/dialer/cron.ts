@@ -21,8 +21,7 @@
  * never destroyed (PRD: fail closed, not open).
  */
 import { epochSeconds } from './auth';
-import { grantUploadCredits, setFileVisible, softDeleteFile } from './files';
-import { moderateText, moderationMode } from './moderation';
+import { reauditFlagged, moderationMode } from './moderation';
 import { SCORES_KEPT } from './scores';
 import type { DialerEnv } from './env';
 import type { PublicBoard } from './boards';
@@ -72,7 +71,7 @@ export async function dialerNightly(env: CronEnv): Promise<void> {
 	// rather than getting published (or condemned) unjudged.
 	if (moderationMode(env) === 'live') {
 		try {
-			await reauditFlagged(env, now);
+			await reauditFlagged(env, now, REAUDIT_MAX_ROWS);
 		} catch (err) {
 			console.error('[dialer cron] moderation re-audit failed', err);
 		}
@@ -132,54 +131,6 @@ export async function dialerNightly(env: CronEnv): Promise<void> {
 			.run();
 	} catch (err) {
 		console.error('[dialer cron] score trim failed', err);
-	}
-}
-
-async function reauditFlagged(env: CronEnv, now: Date): Promise<void> {
-	const db = env.DIALER_DB;
-
-	const posts = await db
-		.prepare(
-			`SELECT p.id, p.body, t.board FROM posts p JOIN topics t ON t.id = p.topic_id
-			 WHERE p.flagged = 1 AND p.canon = 0 AND p.deleted_at IS NULL
-			 ORDER BY p.created_at ASC LIMIT ${REAUDIT_MAX_ROWS}`
-		)
-		.all<{ id: number; body: string; board: string }>();
-	const files = await db
-		.prepare(
-			`SELECT id, name, body_text, uploader FROM files
-			 WHERE flagged = 1 AND canon = 0 AND deleted_at IS NULL
-			 ORDER BY created_at ASC LIMIT ${REAUDIT_MAX_ROWS}`
-		)
-		.all<{ id: string; name: string; body_text: string | null; uploader: string }>();
-
-	for (const post of posts.results) {
-		const verdict = await moderateText(env, 'BBS post (nightly re-audit)', post.body);
-		if (verdict === 'unavailable') return; // seam still down — tomorrow, then
-		if (verdict === 'ok') {
-			await db.prepare('UPDATE posts SET flagged = 0 WHERE id = ?1').bind(post.id).run();
-		} else {
-			await db
-				.prepare('UPDATE posts SET deleted_at = ?2 WHERE id = ?1')
-				.bind(post.id, epochSeconds(now))
-				.run();
-		}
-	}
-
-	for (const file of files.results) {
-		// Images re-audit by filename only — pixels are bounded by the dither check.
-		const verdict = await moderateText(
-			env,
-			'BBS file upload (nightly re-audit)',
-			`${file.name}\n${file.body_text ?? ''}`
-		);
-		if (verdict === 'unavailable') return;
-		if (verdict === 'ok') {
-			await setFileVisible(db, file.id);
-			await grantUploadCredits(db, file.uploader);
-		} else {
-			await softDeleteFile(db, file.id, now);
-		}
 	}
 }
 

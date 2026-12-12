@@ -5,13 +5,11 @@ import { asString, dialerEnv, requireSession } from '$lib/server/dialer/guard';
 import {
 	createTopic,
 	listTopics,
-	setPostVisible,
-	softDeletePost,
 	BODY_MAX_CHARS,
 	TITLE_MAX_CHARS,
 	TITLE_MIN_CHARS
 } from '$lib/server/dialer/topics';
-import { moderateText } from '$lib/server/dialer/moderation';
+import { reviewPost } from '$lib/server/dialer/moderation';
 
 /** The board's topic index: pinned canon first, then community by activity. */
 export const GET: RequestHandler = async ({ params, request, platform }) => {
@@ -59,18 +57,10 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 		throw error(429, 'ONE POST A MINUTE. THE DRIVE IS OLD.');
 	}
 
-	const verdict = await moderateText(
-		env,
-		'new BBS topic (title, then body)',
-		`${asString(body.title)}\n${asString(body.body)}`
-	);
+	const verdict = await reviewPost(env, result.postId, now);
 	if (verdict === 'reject') {
-		await softDeletePost(env.DIALER_DB, result.postId, now);
 		throw error(403, 'THE SYSOP HAS SUSPENDED POSTING PRIVILEGES FOR THIS MESSAGE.');
 	}
-	if (verdict === 'ok') await setPostVisible(env.DIALER_DB, result.postId);
-	// Seam down: the post stays hidden for the nightly re-audit; `held` lets the
-	// client explain in-fiction ("the sysop reviews new messages overnight").
 	return json(
 		{ topicId: result.topicId, postId: result.postId, held: verdict === 'unavailable' },
 		{ status: 201 }

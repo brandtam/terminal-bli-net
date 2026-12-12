@@ -85,7 +85,7 @@ export async function listFiles(db: D1Database, board: PublicBoard): Promise<Fil
  * route unflags on an OK verdict, soft-deletes on REJECT, and leaves the row
  * hidden when the seam is down (never fail open). Claims the day's upload
  * slot atomically; ratio credits are granted separately, only when the file
- * becomes visible (grantUploadCredits), so junk that never clears earns
+ * becomes visible (setFileVisible), so junk that never clears earns
  * nothing.
  */
 export async function uploadTextFile(
@@ -126,9 +126,7 @@ export async function uploadTextFile(
 
 /**
  * Store a verified CGA PNG: object to R2 first, then the D1 row, hidden until
- * moderation clears it. Image pixels can't be cheaply judged by the text seam
- * — the dither constraint (16 colors, 64 KB) is the content bound — but the
- * filename still takes the same trip through the LLM as everything else.
+ * moderation clears it. Text review cannot clear image pixels.
  */
 export async function uploadImageFile(
 	db: D1Database,
@@ -215,9 +213,26 @@ export async function downloadFile(
 	};
 }
 
-/** Make a hidden upload visible (moderation cleared it). */
+/**
+ * D1 executes the batch as one transaction. Both statements see the same
+ * pending upload, so a retry after a lost response cannot pay twice.
+ */
 export async function setFileVisible(db: D1Database, fileId: string): Promise<void> {
-	await db.prepare('UPDATE files SET flagged = 0 WHERE id = ?1 AND canon = 0').bind(fileId).run();
+	const pending = 'id = ?1 AND canon = 0 AND flagged = 1 AND deleted_at IS NULL';
+	await db.batch([
+		db
+			.prepare(
+				`UPDATE callers SET ratio_credits = ratio_credits + ?2
+			WHERE handle = (SELECT uploader FROM files WHERE ${pending}) AND is_canon = 0`
+			)
+			.bind(fileId, UPLOAD_CREDITS),
+		db
+			.prepare(
+				`UPDATE files SET flagged = 0 WHERE ${pending}
+			AND EXISTS (SELECT 1 FROM callers WHERE handle = files.uploader AND is_canon = 0)`
+			)
+			.bind(fileId)
+	]);
 }
 
 /** Soft-delete an upload (moderation rejected it); the nightly sweep hard-deletes. */
@@ -225,14 +240,6 @@ export async function softDeleteFile(db: D1Database, fileId: string, now: Date):
 	await db
 		.prepare('UPDATE files SET deleted_at = ?2 WHERE id = ?1 AND canon = 0')
 		.bind(fileId, epochSeconds(now))
-		.run();
-}
-
-/** The upload reward, granted when (and only when) the file becomes visible. */
-export async function grantUploadCredits(db: D1Database, handle: string): Promise<void> {
-	await db
-		.prepare('UPDATE callers SET ratio_credits = ratio_credits + ?2 WHERE handle = ?1')
-		.bind(handle, UPLOAD_CREDITS)
 		.run();
 }
 

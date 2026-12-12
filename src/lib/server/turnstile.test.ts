@@ -79,6 +79,17 @@ describe('verifyTurnstileToken', () => {
 });
 
 describe('evaluateChatGate', () => {
+	it('denies missing and blank production secrets', async () => {
+		vi.stubEnv('DEV', false);
+		try {
+			for (const secret of [undefined, '   ']) {
+				expect(await evaluateChatGate(secret, { turnstileToken: 'x' }, NOW)).toEqual({ ok: false });
+			}
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it('admits everything when no secret is configured (dev fail-open)', async () => {
 		const result = await evaluateChatGate(undefined, { turnstileToken: 'x' }, NOW);
 		expect(result).toEqual({ ok: true });
@@ -109,14 +120,14 @@ describe('evaluateChatGate', () => {
 		expect(result).toEqual({ ok: false });
 	});
 
-	it('soft-admits a token-bearing request when siteverify is unavailable', async () => {
+	it('refuses a token-bearing request when siteverify is unavailable', async () => {
 		const result = await evaluateChatGate(
 			SECRET,
 			{ turnstileToken: 'tok' },
 			NOW,
 			siteverify(true, false)
 		);
-		expect(result).toEqual({ ok: true });
+		expect(result).toEqual({ ok: false });
 	});
 
 	it('does not soft-admit siteverify outages without a token', async () => {

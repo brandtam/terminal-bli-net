@@ -3,7 +3,6 @@ import { describe, it, expect } from 'vitest';
 import { registerCaller } from '../auth';
 import {
 	downloadFile,
-	grantUploadCredits,
 	listFiles,
 	setFileVisible,
 	softDeleteFile,
@@ -77,7 +76,7 @@ describe('text uploads', () => {
 		expect(files.find((f) => f.name === 'NOTES1.TXT')).toBeUndefined();
 
 		await setFileVisible(env.DIALER_DB, result.id);
-		await grantUploadCredits(env.DIALER_DB, handle);
+		await setFileVisible(env.DIALER_DB, result.id); // retry after a lost response
 		files = await listFiles(env.DIALER_DB, 'rusty-diskette');
 		expect(files.find((f) => f.name === 'NOTES1.TXT')?.uploader).toBe('UPLOADER1');
 

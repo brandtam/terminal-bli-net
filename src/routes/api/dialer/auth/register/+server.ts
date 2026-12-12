@@ -12,12 +12,7 @@ interface RegisterBody {
 	questionnaire?: unknown;
 }
 
-/**
- * Claim a handle. Turnstile-gated (same seam and same fail-open semantics as
- * the chat gate: no secret configured → admit; siteverify unreachable → admit
- * and log). Registration grants the 3 starter ratio credits and answers with a
- * fresh session token.
- */
+/** Require fresh Turnstile proof for each registration outside keyless development. */
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const env = dialerEnv(platform);
 
@@ -28,7 +23,9 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		throw error(400, 'BAD REQUEST');
 	}
 
-	if (env.TURNSTILE_SECRET) {
+	if (!env.TURNSTILE_SECRET?.trim()) {
+		if (!import.meta.env.DEV) throw error(503, 'REGISTRATION UNAVAILABLE');
+	} else {
 		const verdict = await verifyTurnstileTokenResult(
 			env.TURNSTILE_SECRET,
 			body.turnstileToken ?? '',
@@ -36,7 +33,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		);
 		if (verdict === 'invalid') throw error(403, 'REGISTRATION REFUSED');
 		if (verdict === 'unavailable') {
-			console.error('[dialer] turnstile siteverify unavailable; admitting registration');
+			throw error(503, 'REGISTRATION UNAVAILABLE');
 		}
 	}
 

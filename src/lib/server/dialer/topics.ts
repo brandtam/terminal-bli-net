@@ -187,7 +187,12 @@ export async function createPost(
 	if (!body) return { ok: false, reason: 'invalid-body' };
 
 	const topic = await db
-		.prepare('SELECT id FROM topics WHERE id = ?1 AND board = ?2')
+		.prepare(
+			`SELECT id FROM topics WHERE id = ?1 AND board = ?2
+			AND (canon = 1 OR EXISTS (
+				SELECT 1 FROM posts WHERE topic_id = topics.id AND flagged = 0 AND deleted_at IS NULL
+			))`
+		)
 		.bind(topicId, board)
 		.first();
 	if (!topic) return { ok: false, reason: 'no-topic' };
@@ -206,7 +211,10 @@ export async function createPost(
 
 /** Make a hidden post visible (moderation cleared it). */
 export async function setPostVisible(db: D1Database, postId: number): Promise<void> {
-	await db.prepare('UPDATE posts SET flagged = 0 WHERE id = ?1 AND canon = 0').bind(postId).run();
+	await db
+		.prepare('UPDATE posts SET flagged = 0 WHERE id = ?1 AND canon = 0 AND deleted_at IS NULL')
+		.bind(postId)
+		.run();
 }
 
 /** Soft-delete a post (moderation rejected it); the nightly sweep hard-deletes. */

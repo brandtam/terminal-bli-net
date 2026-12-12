@@ -4,15 +4,12 @@ import { isPublicBoard } from '$lib/server/dialer/boards';
 import { asString, dialerEnv, requireSession } from '$lib/server/dialer/guard';
 import {
 	IMAGE_MAX_BYTES,
-	grantUploadCredits,
 	listFiles,
-	setFileVisible,
-	softDeleteFile,
 	uploadImageFile,
 	uploadTextFile,
 	UPLOADS_PER_DAY
 } from '$lib/server/dialer/files';
-import { moderateText } from '$lib/server/dialer/moderation';
+import { reviewFile } from '$lib/server/dialer/moderation';
 
 /** The board's file area: canon in authored order first, then community uploads. */
 export const GET: RequestHandler = async ({ params, request, platform }) => {
@@ -81,15 +78,9 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 	}
 
 	// Flag-on-write: the row exists hidden; the verdict decides what happens next.
-	const subject = kind === 'png' ? name : `${name}\n${asString(body.body)}`;
-	const verdict = await moderateText(env, 'BBS file upload', subject);
+	const verdict = await reviewFile(env, result.id, now);
 	if (verdict === 'reject') {
-		await softDeleteFile(env.DIALER_DB, result.id, now);
 		throw error(403, 'THE SYSOP HAS SUSPENDED POSTING PRIVILEGES FOR THIS MESSAGE.');
-	}
-	if (verdict === 'ok') {
-		await setFileVisible(env.DIALER_DB, result.id);
-		await grantUploadCredits(env.DIALER_DB, handle);
 	}
 	return json({ fileId: result.id, held: verdict === 'unavailable' }, { status: 201 });
 };

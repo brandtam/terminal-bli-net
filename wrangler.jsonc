@@ -52,13 +52,9 @@
 	// Nightly Dialer sweep at 05:00 UTC (midnight Eastern). Dispatched by
 	// src/worker/cron.ts — one dispatch-table entry per app (docs/adr/0008).
 	"triggers": { "crons": ["0 5 * * *"] },
-	// Dialer AI moderation is OFF unless switched on. DIALER_MODERATION:
-	//   unset/"open" (default) — no LLM calls, posts/uploads publish immediately
-	//   "live" — every post/upload judged via ANTHROPIC_API_KEY, held on failure
-	//   "hold" — no LLM calls, every write held hidden until a flip back to live
-	// Set it in "vars" below (or as a secret to flip without a commit). Live mode
-	// spend is bounded by DIALER_MODERATION_DAILY_CAP LLM calls/UTC day (default
-	// 300) on top of the per-caller limits (60s post cooldown, 3 uploads/day).
+	// Hold community writes without spending by default. For automatic text
+	// review set DIALER_MODERATION to "live" and add ANTHROPIC_API_KEY to secrets.required.
+	// Images and oversized text remain hidden pending separate review.
 	// ReminderAgent stays a separate Worker for now (docs/adr/0008 keeps the
 	// fold-in out of scope).
 	// REMINDER_SERVICE → the reminder Worker's subscribe/confirm endpoints.
@@ -78,12 +74,11 @@
 	// once its monthly spend reaches its provider-specific cap.
 	// Claude options:  claude-haiku-4-5-20251001 (default), claude-sonnet-4-6
 	// OpenAI options:  gpt-4o-mini (default), gpt-4o, gpt-4.1-mini, gpt-4.1
-	// Turnstile Gate (proof-of-human in front of chat spend). To ACTIVATE:
-	//   1. uncomment PUBLIC_TURNSTILE_SITE_KEY below (the public widget key), and
-	//   2. set the secret: wrangler secret put TURNSTILE_SECRET
-	// Activate both together — a live site key without the server secret would
-	// re-challenge every message. Until then the gate fails open (no challenge).
+	// Provision via wrangler secret put TURNSTILE_SECRET before deploying.
+	"secrets": { "required": ["TURNSTILE_SECRET"] },
 	"vars": {
+		"DIALER_MODERATION": "hold",
+		"DIALER_MODERATION_DAILY_CAP": "300",
 		"PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAADjFy1qjbUZS5DgP",
 		"SPEND_LEDGER_REQUIRED": "true",
 		"LLM_PROVIDER_ORDER": "openai,claude",
