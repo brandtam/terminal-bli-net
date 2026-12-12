@@ -26,6 +26,8 @@ export const GET: RequestHandler = async ({ params, request, url, platform }) =>
 	}
 	if (!isPublicBoard(params.board)) throw error(404, 'NO SUCH BOARD');
 
+	const origin = request.headers.get('Origin');
+	if (origin && origin !== url.origin) throw error(403, 'NO CARRIER');
 	const handle = await consumeSocketTicket(
 		env.DIALER_DB,
 		params.board,

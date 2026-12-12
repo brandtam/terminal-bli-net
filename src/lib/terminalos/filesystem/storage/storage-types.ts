@@ -7,10 +7,16 @@ export type BodyEntry = {
 
 export interface ManifestStore {
 	/** Revision observed by the last successful load or save, used under the disk lock. */
+	readonly localScope?: string;
 	readonly lastRevision?: string | null;
 	revision?(): string | null;
 	load(): Promise<{ volume: TerminalVolume; nodes: FsNode[] } | null>;
-	save(volume: TerminalVolume, nodes: FsNode[], expected?: string | null): Promise<FsResult<void>>;
+	save(
+		volume: TerminalVolume,
+		nodes: FsNode[],
+		expected?: string | null,
+		localScope?: string
+	): Promise<FsResult<void>>;
 	clear(): Promise<void>;
 }
 

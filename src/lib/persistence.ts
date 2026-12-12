@@ -37,6 +37,7 @@ const KEYS = {
 	sessionId: 'terminal.os.session',
 	firstVisit: 'terminal.os.firstVisit',
 	chatSessionToken: 'terminal.app.chatrbot.sessionToken',
+	dialerSession: 'terminal.app.dialer.session',
 	sound: 'terminal.os.sound'
 } as const;
 
@@ -230,4 +231,13 @@ export function clearAllPreferences(): void {
 	for (const key of Object.values(KEYS)) {
 		localStorage.removeItem(key);
 	}
+}
+
+export function readDialerLogin(scope: string): unknown {
+	const login = get<{ scope: string; session: unknown } | null>(KEYS.dialerSession, null);
+	return login?.scope === scope ? login.session : null;
+}
+
+export function writeDialerLogin(scope: string, session: unknown): void {
+	set(KEYS.dialerSession, { scope, session });
 }

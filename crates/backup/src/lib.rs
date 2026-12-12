@@ -67,7 +67,7 @@ impl Validator {
 #[target_feature(enable = "simd128")]
 unsafe fn alphabet_prefix(bytes: &[u8]) -> usize {
     use core::arch::wasm32::*;
-    for (i, block) in bytes.chunks_exact(16).enumerate() {
+    for (i, block) in bytes.as_chunks::<16>().0.iter().enumerate() {
         // SAFETY: chunks_exact guarantees 16 readable bytes. Loads may be unaligned.
         let x = unsafe { v128_load(block.as_ptr().cast()) };
         let lower = v128_or(x, u8x16_splat(32));

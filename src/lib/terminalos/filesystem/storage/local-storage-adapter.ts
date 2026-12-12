@@ -10,30 +10,34 @@ import { z } from 'zod';
 const STORAGE_KEY = 'terminalos.manifest';
 
 const manifestSchema = z.object({
+	localScope: z.string().optional(),
 	volume: terminalVolumeSchema,
 	nodes: z.array(fsNodeSchema)
 });
 
 export class LocalStorageManifestStore implements ManifestStore {
 	// Exact bytes also detect external edits and legacy manifests without a counter.
+	localScope = generateUniqueId();
 	lastRevision: string | null = null;
 	revision() {
 		return localStorage.getItem(STORAGE_KEY);
 	}
 
-	async load(): Promise<{ volume: TerminalVolume; nodes: FsNode[] } | null> {
+	async load(): Promise<{ localScope?: string; volume: TerminalVolume; nodes: FsNode[] } | null> {
 		const raw = this.revision();
 		if (raw === null) {
 			this.lastRevision = null;
 			return null;
 		}
 		const disk = manifestSchema.parse(JSON.parse(raw)) as {
+			localScope?: string;
 			volume: TerminalVolume;
 			nodes: FsNode[];
 		};
 		const error = diskGraphError(disk.volume.id, disk.nodes);
 		if (error || disk.volume.rootNodeId !== ROOT_ID)
 			throw new Error(error ?? 'Invalid volume root');
+		this.localScope = disk.localScope ?? this.localScope;
 		this.lastRevision = raw;
 		return disk;
 	}
@@ -41,13 +45,15 @@ export class LocalStorageManifestStore implements ManifestStore {
 	async save(
 		volume: TerminalVolume,
 		nodes: FsNode[],
-		expected?: string | null
+		expected?: string | null,
+		localScope = this.localScope
 	): Promise<FsResult<void>> {
 		try {
 			if (expected !== undefined && this.revision() !== expected)
 				return fail('disk_busy', 'Terminal HD changed in another tab');
-			const data = JSON.stringify({ volume, nodes, revision: generateUniqueId() });
+			const data = JSON.stringify({ volume, nodes, localScope, revision: generateUniqueId() });
 			localStorage.setItem(STORAGE_KEY, data);
+			this.localScope = localScope;
 			this.lastRevision = data;
 			return ok(undefined);
 		} catch (e) {

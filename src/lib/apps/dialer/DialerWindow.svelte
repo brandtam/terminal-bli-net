@@ -459,7 +459,14 @@
 	/** Persist progress and mirror it into the reactive copy for the dial UI. */
 	async function persist(next: DialerProgress): Promise<void> {
 		progress = next;
-		await saveProgress(fs, next);
+		try {
+			await saveProgress(fs, next);
+		} catch {
+			os.showAlert({
+				title: 'Dialer progress not saved',
+				body: 'Check the free space on Terminal HD and close other tabs using this disk. Your latest changes are only in this window.'
+			});
+		}
 	}
 
 	/**

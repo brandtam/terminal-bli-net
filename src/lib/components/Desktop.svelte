@@ -53,6 +53,7 @@
 	let { turnstileSiteKey = '' }: { turnstileSiteKey?: string } = $props();
 
 	let booted = $state(false);
+	let diskUnavailable = $state(false);
 	let os = $state<OsApiClass>(undefined!);
 	let terminalFs = $state<TerminalFS>(undefined!);
 
@@ -287,7 +288,13 @@
 		// Bodies persist to IndexedDB (blob bytes), nodes to localStorage (the
 		// manifest). Backup round-trips blobs as base64, so this is safe to wire
 		// before any app writes a blob.
-		const fs = await TerminalFS.open(new LocalStorageManifestStore(), new IndexedDBBodyStore());
+		let fs: TerminalFS;
+		try {
+			fs = await TerminalFS.open(new LocalStorageManifestStore(), new IndexedDBBodyStore());
+		} catch {
+			diskUnavailable = true;
+			return;
+		}
 		if (disposed) return fs.destroy();
 		terminalFs = fs;
 
@@ -397,7 +404,22 @@
 	});
 </script>
 
-{#if !booted || os.firstVisit}
+{#if diskUnavailable}
+	<div class="mobile-fallback" role="alert">
+		<h1>Terminal HD could not open</h1>
+		<div class="mobile-body">
+			<p>
+				Check that browser storage is enabled, then retry. Terminal left your existing disk in
+				place.
+			</p>
+			<p>
+				Keep this site's data until you have a recovery copy. Clearing it removes your files and
+				recordings.
+			</p>
+			<button onclick={() => window.location.reload()}>Retry</button>
+		</div>
+	</div>
+{:else if !booted || os.firstVisit}
 	<BootScreen visible={!booted} onSkip={skipBoot} />
 {/if}
 

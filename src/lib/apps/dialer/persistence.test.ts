@@ -189,3 +189,55 @@ it('scrubs untagged legacy AppData while leaving unrelated progress files alone'
 	expect(fs.readText(unrelated.value.id)).toBe(text);
 	expect(await loadProgress(fs)).toMatchObject({ session: null, verifiedSystems: ['foundry'] });
 });
+
+it('writes both changed documents together, skips unchanged saves and reports failures', async () => {
+	const { InMemoryManifestStore } =
+		await import('$lib/terminalos/filesystem/storage/storage-types');
+	const { vi } = await import('vitest');
+	const manifest = new InMemoryManifestStore();
+	const fs = await TerminalFS.open(manifest);
+	await fs.getAppDataFolder('dialer');
+	const save = vi.spyOn(manifest, 'save');
+	await saveProgress(fs, freshProgress());
+	await saveProgress(fs, freshProgress());
+	expect(save).toHaveBeenCalledTimes(1);
+	save.mockResolvedValueOnce({ ok: false, error: { code: 'quota_exceeded', message: 'full' } });
+	await expect(saveProgress(fs, verifySystem(freshProgress(), 'foundry'))).rejects.toThrow('full');
+	expect(await loadProgress(fs)).toEqual(freshProgress());
+	fs.destroy();
+});
+
+it('retains a device login across reloads but invalidates it even if Dialer was closed during restore', async () => {
+	const { vi } = await import('vitest');
+	const { LocalStorageManifestStore } =
+		await import('$lib/terminalos/filesystem/storage/local-storage-adapter');
+	const data = new Map<string, string>();
+	vi.stubGlobal('localStorage', {
+		getItem: (key: string) => data.get(key) ?? null,
+		setItem: (key: string, value: string) => data.set(key, value)
+	});
+	const open = () => TerminalFS.open(new LocalStorageManifestStore());
+	try {
+		const fs = await open();
+		await saveProgress(fs, verifySystem(withSession(), 'foundry'));
+		const backup = await fs.exportBackup();
+		if (!backup.ok) throw Error();
+		expect(data.get('terminalos.manifest')).not.toContain(SESSION.token);
+		expect(JSON.stringify(backup.value)).not.toContain(SESSION.token);
+		fs.destroy();
+		const returned = await open();
+		expect((await loadProgress(returned)).session).toEqual(SESSION);
+		returned.destroy();
+		const closed = await open();
+		expect((await closed.restoreBackup(backup.value)).ok).toBe(true);
+		closed.destroy();
+		const restored = await open();
+		expect(await loadProgress(restored)).toMatchObject({
+			session: null,
+			verifiedSystems: ['foundry']
+		});
+		restored.destroy();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});

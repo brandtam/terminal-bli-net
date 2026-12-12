@@ -46,7 +46,7 @@ pub fn nearest(r: f64, g: f64, b: f64) -> u8 {
 pub fn dither(rgba: &[u8], width: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len() / 4);
     for (y, row) in rgba.chunks_exact(width * 4).enumerate() {
-        for (x, pixel) in row.chunks_exact(4).enumerate() {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
             let offset = BAYER[(y % 4) * 4 + x % 4] * 4 - 32;
             let adjust = |c: u8| f64::from((i32::from(c) + offset).clamp(0, 255));
             out.push(nearest(

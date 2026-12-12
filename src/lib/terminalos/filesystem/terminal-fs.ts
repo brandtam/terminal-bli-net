@@ -268,11 +268,17 @@ export class TerminalFS {
 		};
 	}
 
+	// Local credentials survive reloads but never follow a restored disk.
+	get localScope() {
+		return this.manifest.localScope;
+	}
+
 	private async save(
 		volume = this.volume,
-		nodes = Array.from(this.nodes.values())
+		nodes = Array.from(this.nodes.values()),
+		localScope = this.localScope
 	): Promise<FsResult<void>> {
-		const result = await this.manifest.save(volume, nodes, this.revision);
+		const result = await this.manifest.save(volume, nodes, this.revision, localScope);
 		if (result.ok) this.revision = this.manifest.lastRevision;
 		return result;
 	}
@@ -415,7 +421,11 @@ export class TerminalFS {
 				const written = await this.bodies.write(bodyId, data);
 				if (!written.ok) return written;
 			}
-			return this.save();
+			return this.save(
+				this.volume,
+				Array.from(this.nodes.values()),
+				events.some((e) => e.operation === 'reinstall') ? generateUniqueId() : this.localScope
+			);
 		}).then(async (result) => {
 			if (!result.ok) this.restoreState(snapshot);
 			else await this.collectGarbageAfterCommit(gc);
@@ -1801,12 +1811,13 @@ export class TerminalFS {
 				? { ...this.volume, ownedApps: backup.disk.ownedApps ?? [] }
 				: this.volume;
 
+		const oldScope = this.localScope;
 		const oldVolume = this.volume;
 		const oldNodes = Array.from(this.nodes.values());
 		const rollbackManifest = async (
 			restoreError: unknown
 		): Promise<FsResult<BackupRestoreResult>> => {
-			const rollback = await this.save(oldVolume, oldNodes);
+			const rollback = await this.save(oldVolume, oldNodes, oldScope);
 			if (!rollback.ok) {
 				return fail(
 					'corrupt_disk',
@@ -1836,7 +1847,11 @@ export class TerminalFS {
 		// its writes and leaves active bodies unchanged on normal failure, so this
 		// ordering lets restore roll the manifest back without snapshotting old
 		// blob bytes in memory.
-		const manifestResult = await this.save(nextVolume, Array.from(nextNodes.values()));
+		const manifestResult = await this.save(
+			nextVolume,
+			Array.from(nextNodes.values()),
+			generateUniqueId()
+		);
 		if (!manifestResult.ok) return manifestResult as FsResult<BackupRestoreResult>;
 
 		try {

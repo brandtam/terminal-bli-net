@@ -23,6 +23,7 @@ import type { TweaksState, Conversation, WindowState } from '$lib/types';
  * terminal.os.session                  | No        | Per-session unique ID
  * terminal.os.firstVisit               | No        | Should reset on new device
  * terminal.app.chatrbot.sessionToken   | No        | Device-local chat credential
+ * terminal.app.dialer.session          | No        | Device-local login bound to the disk installation
  * terminal.os.sound                    | No        | Keep mute and volume local to this device
  */
 
@@ -290,7 +291,8 @@ export async function preflightBackup(data: unknown): Promise<FsResult<BackupFil
 	const sizes = new Map<string, number>();
 	if (backup.version === 3) {
 		const invalid = await invalidBodyId(backup.bodies, sizes);
-		if (invalid !== undefined) return fail('invalid_backup', 'Invalid base64 body');
+		if (invalid !== undefined)
+			return fail('invalid_backup', `Backup body "${invalid}" is not valid base64`);
 	}
 	const error = diskGraphError(backup.disk.id, backup.nodes, sizes);
 	return error ? fail('invalid_backup', error) : decoded;

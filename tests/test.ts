@@ -538,3 +538,11 @@ test('TV retries and caches by build, updating episode status across time change
 	await expect(title).toBeVisible();
 	expect(requests).toBe(3);
 });
+
+test('an unreadable disk offers recovery without replacing its bytes', async ({ page }) => {
+	await page.addInitScript(() => localStorage.setItem('terminalos.manifest', '{broken'));
+	await page.goto('/');
+	await expect(page.getByRole('alert')).toContainText('Terminal HD could not open');
+	await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+	expect(await page.evaluate(() => localStorage.getItem('terminalos.manifest'))).toBe('{broken');
+});

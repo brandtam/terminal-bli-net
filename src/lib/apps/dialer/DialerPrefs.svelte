@@ -26,12 +26,17 @@
 		}
 		// Keep the caller logged in; wipe only the single-player progress.
 		const current = await loadProgress(fs);
-		await saveProgress(fs, {
-			...freshProgress(),
-			handle: current.handle,
-			session: current.session
-		});
-		resetState = 'done';
+		try {
+			await saveProgress(fs, {
+				...freshProgress(),
+				handle: current.handle,
+				session: current.session
+			});
+			resetState = 'done';
+		} catch {
+			resetState = 'idle';
+			os.showAlert({ title: 'Reset failed', body: 'Terminal HD could not save your changes.' });
+		}
 	}
 </script>
 
