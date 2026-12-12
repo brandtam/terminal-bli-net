@@ -18,7 +18,12 @@ for (const revision of [base, 'HEAD']) {
 	)
 		.trim()
 		.split('\n')
-		.filter((f) => /\.(js|ts|svelte|css|rs)$/.test(f) && !/test|spec|\.d\.ts|vitest/.test(f));
+		.filter(
+			(f) =>
+				!f.startsWith('src/lib/generated/') &&
+				/\.(js|ts|svelte|css|rs)$/.test(f) &&
+				!/test|spec|\.d\.ts|vitest/.test(f)
+		);
 	let lines = 0,
 		rust = 0;
 	for (const path of sources) {

@@ -28,4 +28,3 @@ scheduled_tasks.lock
 docs/apps-exploration/microtracker/local-songs.js
 
 /target/
-/src/lib/generated/

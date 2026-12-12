@@ -21,9 +21,16 @@ jobs:
           node-version-file: .node-version
       - run: npm install --global pnpm@11.1.3
       - run: pnpm install --frozen-lockfile
+      - name: Verify production assets before installing Rust tools
+        run: |
+          pnpm build
+          for name in backup cga dialer; do
+            cmp "src/lib/generated/${name}_bg.wasm" .svelte-kit/output/client/_app/immutable/assets/${name}_bg.*.wasm
+          done
       - run: |
           rustup show active-toolchain
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          node scripts/build-wasm.js --rebuild
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked --workspace --target wasm32-unknown-unknown -- -D warnings

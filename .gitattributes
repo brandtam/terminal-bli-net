@@ -1,0 +1,10 @@
+src/lib/generated/** linguist-generated=true
+*.wasm binary
+src/lib/generated/*.js text eol=lf
+src/lib/generated/*.ts text eol=lf
+crates/** text eol=lf
+Cargo.lock text eol=lf
+Cargo.toml text eol=lf
+rust-toolchain.toml text eol=lf
+scripts/build-wasm.js text eol=lf
+wasm.lock text eol=lf

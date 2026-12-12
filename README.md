@@ -12,15 +12,14 @@ It's live at **[terminal.bli.net](https://terminal.bli.net)** — open it and po
 
 ## Run it yourself
 
-You don't have to use the hosted version. Use Node 22.22.1, pnpm 11.1.3 and rustup. Run these commands from the checkout so rustup uses the pinned compiler and Wasm target.
+You don't have to use the hosted version. Use Node 22.22.1 and pnpm 11.1.3. The checkout includes verified browser modules.
 
 ```bash
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
 pnpm install --frozen-lockfile
 pnpm dev          # http://localhost:5173
 ```
 
-Dev, check, unit tests and production builds generate the browser modules automatically. Run `pnpm wasm` after editing Rust during a dev session. See [ADR 0009](docs/adr/0009-hybrid-rust.md) for measurements and verification.
+Dev, check, unit tests and production builds verify the Rust sources and checked-in modules against `wasm.lock`. For Rust changes install rustup, then run `cargo install wasm-bindgen-cli --version 0.2.130 --locked` from this checkout. Run `pnpm wasm` after edits and commit the updated `src/lib/generated` files and `wasm.lock` together. See [ADR 0009](docs/adr/0009-hybrid-rust.md) for measurements and verification.
 
 No API keys needed to boot the OS and look around — keys only turn on the chat features. To enable those, copy `.env.example` to `.env` and add an `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`).
 
@@ -120,7 +119,7 @@ Deployed to Cloudflare Workers (`pnpm deploy-cloudflare`, or Workers Builds on p
 
 ### Hybrid build rollout
 
-Install the same Rust toolchain and wasm-bindgen CLI on the build host. Apply Dialer D1 migrations `0009_socket_tickets.sql` and `0010_object_lookup.sql` before routing traffic to the new Worker. Configure a matching `PUBLIC_TURNSTILE_SITE_KEY` and required `TURNSTILE_SECRET` for production chat and registration. Update the companion reminder Worker separately.
+Workers Builds needs only the Node and pnpm versions above. Apply Dialer D1 migrations `0009_socket_tickets.sql` and `0010_object_lookup.sql` before routing traffic to the new Worker. Configure a matching `PUBLIC_TURNSTILE_SITE_KEY` and required `TURNSTILE_SECRET` for production chat and registration. Update the companion reminder Worker separately.
 
 Dialer moderation defaults to `hold`. To enable automated review set `DIALER_MODERATION` to `live`, provision `ANTHROPIC_API_KEY` and add it to `secrets.required`. Images and text over 6,000 characters stay hidden pending manual review. Switch all traffic to the new Worker together. It rejects pre-upgrade session digests, including tokens in old exports. Callers sign in once again. Old Workers, including a rollback, can still accept old credentials until those rows expire. Keep prior backups private.
 

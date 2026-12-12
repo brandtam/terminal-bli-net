@@ -36,7 +36,7 @@
 		"prepare": "husky",
 		"deploy-cloudflare": "pnpm build && wrangler deploy",
 		"deploy-cloudflare:dry": "pnpm build",
-		"wasm": "node scripts/build-wasm.js",
+		"wasm": "node scripts/build-wasm.js --write",
 		"smoke:worker": "wrangler deploy --dry-run --outdir build/worker && node scripts/smoke-worker.mjs",
 		"bench:port": "node scripts/port-metrics.js && node scripts/bench-cga.js && node scripts/bench-backup.js && node scripts/bench-worker.js"
 	},
