@@ -8,6 +8,23 @@ permissions:
   contents: read
 
 jobs:
+  reproduce-wasm:
+    # Match the release compiler host as well as the target and tool versions.
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: |
+          test "$(uname -m)" = arm64
+          rustup show active-toolchain
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          node scripts/build-wasm.js --rebuild
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -30,7 +47,6 @@ jobs:
       - run: |
           rustup show active-toolchain
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
-          node scripts/build-wasm.js --rebuild
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked --workspace --target wasm32-unknown-unknown -- -D warnings
@@ -46,3 +62,11 @@ jobs:
       - run: pnpm smoke:worker
       - run: pnpm exec wrangler deploy --dry-run --config workers/reminder-agent/wrangler.jsonc
       - run: pnpm bench:port
+      - name: Exercise independently generated Linux modules
+        run: |
+          pnpm wasm
+          git diff --stat -- src/lib/generated
+          pnpm build
+          pnpm exec vitest run src/lib/apps/dialer src/lib/terminalos/filesystem
+          node scripts/bench-cga.js
+          node scripts/bench-backup.js

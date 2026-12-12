@@ -19,7 +19,7 @@ pnpm install --frozen-lockfile
 pnpm dev          # http://localhost:5173
 ```
 
-Dev, check, unit tests and production builds verify the Rust sources and checked-in modules against `wasm.lock`. For Rust changes install rustup, then run `cargo install wasm-bindgen-cli --version 0.2.130 --locked` from this checkout. Run `pnpm wasm` after edits and commit the updated `src/lib/generated` files and `wasm.lock` together. See [ADR 0009](docs/adr/0009-hybrid-rust.md) for measurements and verification.
+Dev, check, unit tests and production builds verify the Rust sources and checked-in modules against `wasm.lock`. For Rust changes install rustup, then run `cargo install wasm-bindgen-cli --version 0.2.130 --locked` from this checkout. Run `pnpm wasm` after edits. Generate release artifacts on macOS ARM64, where CI checks byte equality, and commit `src/lib/generated` and `wasm.lock` together. Linux builds can produce different bytes with the same tool versions. See [ADR 0009](docs/adr/0009-hybrid-rust.md) for measurements and verification.
 
 No API keys needed to boot the OS and look around — keys only turn on the chat features. To enable those, copy `.env.example` to `.env` and add an `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`).
 
