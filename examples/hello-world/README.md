@@ -1,24 +1,21 @@
 # Hello World
 
-The smallest app that's still a real app. One window with three buttons: one bumps a local counter, one pops a system alert through the OS, one opens the app's own About box. It's here to show the whole shape of an app with nothing else in the way.
+Add a system app with a counter, an alert and an About box. The example runs locally without API keys. Follow [local setup](../../docs/development.md) first, then run these commands from the repository root.
 
-Two pieces make it work — a zero-prop Svelte component and a manifest entry. That's every app, not just this one.
-
-## Clone it in three steps
-
-### 1. Copy the component into the app tree
+## 1. Copy the window
 
 ```bash
 mkdir -p src/lib/apps/hello-world
 cp examples/hello-world/HelloWorldWindow.svelte src/lib/apps/hello-world/
 ```
 
-Apps live under `src/lib/apps/<your-app>/`. The component imports nothing from this `examples/` folder, so it works as soon as it lands there.
+[HelloWorldWindow.svelte](HelloWorldWindow.svelte) takes no props. It keeps the counter in the window and gets the OS and window handle from `getAppContext()`.
 
-### 2. Register it in the manifest
+## 2. Register the app
 
-Open `src/lib/terminalos/apps/manifests.ts` and add this entry to the `MANIFESTS` array (next to the other `defineApp(...)` blocks):
+In [manifests.ts](../../src/lib/terminalos/apps/manifests.ts), add a comma after the last `defineApp(...)` in `MANIFESTS`, then paste this entry before the closing `];`. The file already defines `serverRender` and `unavailableOnServer`.
 
+<!-- prettier-ignore -->
 ```ts
 defineApp({
 	id: 'hello-world',
@@ -27,7 +24,7 @@ defineApp({
 	category: 'utilities',
 	description: 'A starter app to copy',
 	icon: '👋',
-	removable: true,
+	removable: false,
 	desktopAliasByDefault: true,
 	isSystem: true,
 	iconKind: 'doc',
@@ -37,7 +34,9 @@ defineApp({
 			role: 'app',
 			title: () => 'Hello World',
 			size: () => ({ w: 380, h: 320 }),
-			component: () => import('$lib/apps/hello-world/HelloWorldWindow.svelte')
+			component: serverRender
+				? unavailableOnServer
+				: () => import('$lib/apps/hello-world/HelloWorldWindow.svelte')
 		}
 	],
 	aboutSpec: {
@@ -62,49 +61,25 @@ defineApp({
 		}
 	],
 	statusExtra: () => null
-});
+})
 ```
 
-### 3. Run it
+## 3. Launch on a fresh disk
+
+Run `pnpm dev` and open the printed URL in a **new browser profile**. A clean Terminal HD gets the system app in Applications and an alias on the Desktop. An existing disk keeps its current files. Leave your regular profile and its data intact.
+
+1. Close Welcome and double-click **Hello World.app** on the Desktop.
+2. Increment the counter twice and choose **Say hello in an alert**. Check that the alert reports two clicks.
+3. Dismiss the alert and open the About box. Close the app with **File → Close**, then reopen it. The counter starts at zero because the component owns it.
+
+## 4. Check the catalog
+
+[app-catalog.test.ts](../../src/lib/terminalos/apps/app-catalog.test.ts) lists the shipped app IDs explicitly. Add `'hello-world'` after `'vcr'` in both the `synthAppLibrary` and `synthApps` expectations. Update the app count in the first test title. These checks catch unintended changes to the catalog.
 
 ```bash
-pnpm dev          # http://localhost:5173
+pnpm exec prettier --write src/lib/terminalos/apps/{manifests,app-catalog.test}.ts
+pnpm check
+pnpm test:unit
 ```
 
-Because this is a system app (`isSystem: true`), it's seeded straight into `/Applications` and — thanks to `desktopAliasByDefault: true` — onto your Desktop. Double-click **Hello World** and it opens. No store, no purchase, no API key.
-
-Want it sold in the Computer Store instead? That's a different path: set `isSystem: false` and `status: 'released'`, then add an entry to `src/lib/apps/computer-store/store-data.ts` (the `APPS` array plus a `CATEGORIES` listing). The manifest alone doesn't put anything in the store. See [docs/writing-an-app.md](../../docs/writing-an-app.md#making-your-app-launchable).
-
-## What each manifest field means
-
-| Field                   | What it does                                                                                                                                                                     | Change it?                    |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `id`                    | Unique app id, referenced everywhere (`os.openAbout('hello-world')`). Keep it a plain string literal.                                                                            | Yes — make it your app's id.  |
-| `name` / `fileName`     | Display name and the `.app` file in `/Applications`.                                                                                                                             | Yes.                          |
-| `category`              | Groups the app in the store/library (`'utilities'`, etc.).                                                                                                                       | Maybe.                        |
-| `description`           | One-liner in store and library lists.                                                                                                                                            | Yes.                          |
-| `icon`                  | Emoji/short string for list views.                                                                                                                                               | Yes.                          |
-| `iconKind`              | Which shared pixel sprite to draw. Must be a real one: `hd`, `folder`, `tv`, `doc`, `trash`, `calc`, `floppy`, `stickies`, `guide`. The conformance test rejects anything else.  | Pick from the list.           |
-| `removable`             | Can the user trash it?                                                                                                                                                           | Usually `true`.               |
-| `desktopAliasByDefault` | Drop a Desktop alias on install.                                                                                                                                                 | Your call.                    |
-| `isSystem`              | `true` = bundled with the OS, always owned, auto-seeded to /Applications + Desktop. We use it here so the app appears with no store wiring. `false` = a store app you must sell. | Keep `true` while developing. |
-| `status`                | Store lifecycle (`'released'`, `'coming-soon'`, `'deprecated'`). Only for store apps; omit it for a system app.                                                                  | Omitted here.                 |
-| `windows`               | The windows the app owns. Hello World has one fixed window.                                                                                                                      | See below.                    |
-| `menus(os)`             | The menu-bar menus when your app is frontmost.                                                                                                                                   | Add your own items.           |
-| `aboutSpec`             | About-dialog content. `os.openAbout('hello-world')` shows it — no separate window needed.                                                                                        | Yes.                          |
-| `statusExtra(os)`       | Optional menu-bar status item; return `null` for none.                                                                                                                           | Leave `null`.                 |
-
-Inside `windows[]`, the one entry says: match the exact id `hello-world` (`role: 'app'` marks it as the launch window), give it a fixed title and size, and lazy-load the component. Swap the `id`, `title`, `size`, and `component` path for your app. To open files instead of a fixed window, you want a **prefix window** with an `opens` declaration — that's covered in [docs/writing-an-app.md](../../docs/writing-an-app.md#opening-documents-the-file--window-path).
-
-## Confirm it's wired correctly
-
-```bash
-pnpm test:unit    # app-conformance + zero-os-edit guardrails
-pnpm check        # types
-```
-
-`app-conformance.test.ts` checks your window routes back to its app, loads, has a unique id, and uses a valid icon kind. `zero-os-edit.test.ts` proves the OS launched your app without any OS-code change — which, if you only touched these two files, it did.
-
-## Next
-
-Read [docs/writing-an-app.md](../../docs/writing-an-app.md) for the `AppContext` your component receives (`os`, `fs`, `window`), the full `WindowSpec` reference, and how to open documents.
+To adapt the example, change the manifest ID, exact window ID, file name, menu actions and the component’s `openAbout` call together. See [Writing an app](../../docs/writing-an-app.md) for store listings, document handlers and persistence.

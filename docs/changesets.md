@@ -1,175 +1,162 @@
-# Changeset and Release Process
+# Changesets and releases
 
-Terminal uses the shared release kit. Its four scripts under `scripts/` and `scripts/lib/` stay identical to the kit assets. The kit ends at the annotated tag. GitHub Actions owns staging, production and GitHub Releases.
+A push to `main` deploys **staging** after verification. A release PR follows the same path. **Pushing the reviewed version tag starts production.** GitHub Actions publishes the GitHub Release after production passes its smoke checks.
 
-## Why This Exists
+- [Writing a PR](#pr-author-workflow) · [Changeset format](#changeset-format)
+- [Preparing a release](#release-maintainer-workflow) · [Recovery](#recovery)
+- [Setting up a new installation](#deployment-setup) · [Visual workflow](changeset-architecture.html)
 
-Git commit history is written for developers. A changelog is written for humans
-trying to understand what changed between releases. Terminal needs both:
+## PR author workflow
 
-- Git history preserves implementation steps.
-- Changesets preserve release intent at PR time.
-- `CHANGELOG.md` preserves public release history.
-- Git tags and GitHub Releases preserve immutable release snapshots.
+Include one note per PR that changes the user experience, public documentation, app-author APIs, storage or deployment. Update the same note as the PR evolves. Leave [released notes](../.changeset/released/) and previous [changelog](../CHANGELOG.md) entries intact.
 
-## File Layout
+From the repository root on your feature branch, use the interactive prompt or write a file by hand using the example below.
 
-```text
-.changeset/
-  README.md
-  add-some-feature.md          # pending release note
-  released/
-    1.1.0/
-      previous-feature.md      # archived release note
-CHANGELOG.md                   # generated and edited public ledger
-scripts/changesets.mjs          # CLI entry point
-scripts/lib/changesets.mjs      # parser, validator, versioning, changelog writer
-```
-
-## PR Author Workflow
-
-1. Build the feature or fix.
-2. Ask the agent to write or update one changeset for the PR:
-
-```text
-$write-change-set
-```
-
-3. Run `pnpm changeset:check-pr` when the PR is release-worthy, or
-   `pnpm changeset:check` for a general validation pass.
-4. Include the changeset in the PR.
-
-Manual fallback:
-
-```bash
+```sh
+git fetch origin
 pnpm changeset:add
-```
-
-or create the file manually in `.changeset/`.
-
-The changeset should describe the final state of the PR, not every intermediate
-step. If the PR changes while under review, update the same changeset.
-
-## Reviewer Workflow
-
-Reviewers should check:
-
-- A visible behavior change has a changeset.
-- The `type` matches the SemVer impact.
-- The `category` will land in the right changelog section.
-- The first line is clear to someone who did not read the diff.
-- Storage, backup, restore, document routing, or app/add-on contract changes also
-  update docs and in-app copy where needed.
-
-For internal-only work explain the omission and apply the `skip-changeset` label. The changeset check reads live labels. The normal verification job still validates all pending notes.
-
-For PRs marked `major`, `minor`, or `patch`, use:
-
-```bash
 pnpm changeset:check-pr
+pnpm changeset:status
 ```
 
-That command validates branch-local changesets and fails if none are present.
+- `changeset:check-pr` requires a valid pending note on this branch. It compares against `origin/main` and includes staged, unstaged and untracked notes. Commit the file so CI can see it. With a different base, use `node scripts/changesets.mjs validate --branch-only --require-pending --since origin/your-base`. Fetch enough history for Git to find a common ancestor.
+- `changeset:status` previews all pending notes and the proposed version. `pnpm changeset:check` validates all pending files and also succeeds when none exist.
+- For test-only work or an internal refactor with no release impact, explain the omission and apply `skip-changeset`. The [changeset check](../.github/workflows/changeset.yml) reads the PR labels and compares against its actual base. The [verification workflow](../.github/workflows/verify.yml) still validates all pending files.
 
-It compares the branch against `origin/main`, so that ref must exist locally —
-run `git fetch origin` first. On a shallow clone, a fork, or a remote not named
-`origin`, the diff cannot resolve and the command fails even when a valid
-changeset is present. When this workflow runs in CI, fetch enough history (or
-point it at the right base ref) before calling `check-pr`.
+## Changeset format
 
-## Release Maintainer Workflow
-
-1. Merge feature PRs. Each push to main runs verification and deploys staging. Check staging before preparing the release.
-2. From clean main matching origin/main, run `pnpm release`. Review all pending notes and the highest SemVer bump. Run `pnpm release --yes` to open `release/vX.Y.Z` with the version bump, changelog and archived changesets. GitHub CLI needs push, PR and label access. This PR carries `skip-changeset` because it consumes the notes.
-3. Review and merge the release PR. Switch back to main, pull with `git pull --ff-only` and confirm staging passed for that commit. If more changesets landed, prepare the next release PR before tagging.
-4. Run `pnpm release:tag` for a dry run. Check the commit and version. **`pnpm release:tag --yes` pushes the annotated tag and starts production.** Never move a published tag.
-
-Deploy Terminal reuses the full verification workflow. A tag must be annotated, match the package version, point to main history and have an archived release with no pending notes. Each environment serializes deployments. The companion goes first so the spend ledger is ready before the web Worker uses it. Wrangler applies pending D1 SQL before deploying the web Worker. The live check compares the built SvelteKit version with `/_app/version.json` and checks the catalog at `/api/data`. Only a successful production deploy publishes the matching changelog section, in a separate job with write access and no Cloudflare credentials.
-
-## Deployment setup
-
-Complete these steps before merging the pipeline.
-
-- Turn off any Workers Builds production deployment on main, including any separate companion deployment. Keep branch previews isolated from production data. Direct Wrangler deployments bypass the release checks.
-- Create GitHub environments `staging` (main branch only) and `production` (version tags only). Protect `v*` tags against unauthorized creation, updates and deletion. Require the `changeset present` check on PRs.
-- In each environment set secrets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Scope the token to the target account and resources for both Worker deployments, bindings and D1 migrations. Use separate credentials. Keep Worker runtime secrets in Cloudflare.
-- Production uses the checked-in Wrangler configs, `dialer-db`, `dialer-files` and `https://terminal.bli.net`. Provision the staging D1 database `dialer-db-staging`, R2 bucket `dialer-files-staging` and a separate KV namespace. Staging uses `terminal-bli-net-staging` and `terminal-reminder-agent-staging` with their own Durable Objects. The companion is service-only.
-- Set staging environment variables `STAGING_D1_ID`, `STAGING_KV_ID`, `STAGING_ORIGIN` (the staging Worker's public HTTPS origin without a trailing slash), `STAGING_TURNSTILE_SITE_KEY` and `STAGING_EMAIL_RECIPIENT` (one approved test mailbox). Staging reminder links and the catalog point to staging. Email delivery is restricted to the test address.
-- Provision a distinct `EMAIL_SECRET` on each companion. On each web Worker configure `TURNSTILE_SECRET` matching its public key and hostname, plus provider keys for chat. Verify Turnstile and check reminder sender authorization separately. Never copy production sessions, databases or secrets into staging.
-
-## Recovery
-
-Check the failed Actions step before retrying. An earlier successful Worker deployment or D1 migration remains applied. Keep SQL additive and compatible with the previous Worker. Re-run failed jobs for the same commit after resolving an infrastructure issue. Existing GitHub Releases are skipped. Fix application or schema issues through a new patch release. Avoid rolling back to a Worker that accepts legacy portable login tokens.
-
-## Changeset Format
+Save a file such as `.changeset/finder-folder-shortcuts.md`. Use a lowercase, hyphenated name. The example is ready to copy.
 
 ```markdown
 ---
 type: minor
 category: Added
-issue: #123
 ---
 
-Add folder-addressable Finder windows
+Open a saved folder directly from a Finder shortcut.
 
-- Desktop folder aliases now open the folder the user clicked.
-- Existing Finder and Trash window ids remain compatible with saved layouts.
+Existing shortcuts keep their names and desktop positions.
 ```
 
-The first body line becomes the changelog summary. Remaining lines are kept
-as details.
+The [parser](../scripts/lib/changesets.mjs) reads one field per line. **Leave inline comments out of field values.** The first line of prose is the public summary, limited to 120 characters. Include only details you want published. Mention any action a user or operator must take. Review changes to storage, restore or app contracts against the guides and in-app text.
 
-## SemVer Policy
+| Type | Choose it for | Default category |
+| --- | --- | --- |
+| `patch` | Compatible fixes, security patches, documentation corrections | `Fixed` |
+| `minor` | New apps, workflows or compatible API additions, deprecations | `Added` |
+| `major` | Broken public contracts, removed workflows or storage changes requiring user action | `Changed` |
 
-Terminal's public surface includes user workflows, browser persistence behavior,
-backup/restore behavior, the app manifest contract, AppContext, document routing,
-deployment expectations, and documented app-author APIs.
+The highest pending type determines the version bump. A category controls placement independently. Choose from `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`, `Migration Notes`, `Known Issues` and `Upgrade Notes`.
 
-Use `major` for:
+Optional `issue` and `pr` values are printed beside the summary. Setting `area` on even one file groups the whole release by area, with unscoped notes under **Other**. Use a token like `platform` or `app:dialer`.
 
-- Breaking app/add-on manifest or AppContext contracts.
-- Storage or backup format changes that require user action or cannot be safely
-  restored.
-- Removed public workflows or released apps.
-- Dropped documented browser/runtime support.
+## Release maintainer workflow
 
-Use `minor` for:
+Use a clean checkout with [the project toolchain](start-here.md), an authenticated GitHub CLI (`gh auth status`), permission to push branches and manage PRs and labels, and permission to create release tags. For a new installation, complete [deployment setup](#deployment-setup) first.
 
-- New apps, windows, document handlers, menus, settings, or workflows.
-- Backward-compatible app/add-on contract additions.
-- Deprecations that warn before removal.
-- Substantial visible improvements.
+### 1. Preview the release
 
-Use `patch` for:
+```sh
+git switch main
+git pull --ff-only
+pnpm install --frozen-lockfile
+git status -sb
+git log -1 --oneline
+pnpm release
+```
 
-- Bug fixes.
-- Security fixes that preserve public contracts.
-- Visual, copy, or browser compatibility fixes.
-- Runtime/dependency fixes that preserve behavior.
+Check that local `main` matches `origin/main` and that [Deploy Terminal](https://github.com/brandtam/terminal-bli-net/actions/workflows/deploy.yml) passed for this commit on staging. Review the proposed version and every public note. If there are no pending changesets, there is no release to prepare.
 
-## Changelog Policy
+### 2. Open and merge the release PR
 
-`CHANGELOG.md` is the public release ledger. Keep entries reverse chronological.
-Each version should include a date and only the sections that have content.
+```sh
+pnpm release --yes
+```
 
-Preferred sections:
+[The release script](../scripts/release.mjs) switches to `release/vX.Y.Z`, updates `package.json` and `CHANGELOG.md`, moves the notes to `.changeset/released/X.Y.Z/`, commits and pushes, then opens a PR with `skip-changeset`. Review the diff and all checks, including `verify` and `reproduce-wasm`, even when GitHub only requires `changeset present`. Merge after review.
 
-- `Added`
-- `Changed`
-- `Deprecated`
-- `Removed`
-- `Fixed`
-- `Security`
-- `Migration Notes`
-- `Known Issues`
-- `Upgrade Notes`
+### 3. Verify the merged commit on staging
 
-## Source References
+```sh
+git switch main
+git pull --ff-only
+git status -sb
+git log -1 --oneline
+pnpm release:tag
+```
 
-The workflow is tailored for this repository and informed by:
+[The tag preview](../scripts/release-tag.mjs) prints the proposed tag and commit. Compare both with the release PR merge on `main` and the successful **staging** run for that exact SHA. The script cannot check the live site for you. Open the staging URL from `STAGING_ORIGIN`, check the version in **About Terminal** and exercise the changed workflow.
 
-- [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
-- [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-- [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
-- [GitHub generated release notes](https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes)
-- [Changesets concepts](https://github.com/changesets/changesets/blob/main/docs/intro-to-using-changesets.md)
+Stop if the commit differs, the staging run failed or more changesets arrived. Reconcile the branch and prepare another release PR if new notes are pending. Never tag an unreviewed local commit.
+
+### 4. Release to production
+
+**Run only when ready to go live.** The next command creates and pushes an annotated tag. There is no separate approval unless an environment reviewer is configured.
+
+```sh
+pnpm release:tag --yes
+```
+
+Watch the tag run in [Deploy Terminal](https://github.com/brandtam/terminal-bli-net/actions/workflows/deploy.yml). Confirm the deploy and publish jobs pass. Check [production](https://terminal.bli.net) in a fresh browser, verify **About Terminal** and test the changed workflow. Check the [GitHub Release](https://github.com/brandtam/terminal-bli-net/releases) for the matching tag and changelog. The following production check is read-only.
+
+```sh
+pnpm exec wrangler d1 migrations list dialer-db --remote
+```
+
+Expect no pending migrations. Do not move or delete published tags.
+
+## What deploys
+
+[Deploy Terminal](../.github/workflows/deploy.yml) reuses [Verify Terminal](../.github/workflows/verify.yml). A staging run checks the current tip of `main`. A production run checks an annotated `vX.Y.Z` tag on main history, a matching package version, release archive and changelog heading, and no pending notes. A passing PR alone does not deploy anything.
+
+After verification, the [deployment script](../scripts/deploy-ci.js) runs these operations in order for the selected environment.
+
+1. Deploy the companion Worker with the reminder agent and spend ledger.
+2. Apply pending [Dialer migrations](../migrations/dialer/) to that environment's remote D1 database.
+3. Deploy the web Worker and assets.
+
+The workflow compares the live `/_app/version.json` with the SvelteKit build ID and checks that `/api/data` contains channels and bots. The build ID differs from the package version shown in **About Terminal**. Only a successful tag deployment runs the separate publish job, which uses the tagged changelog section and skips an existing release.
+
+## Recovery
+
+Find the failed step in Actions before retrying. The deployment is not atomic.
+
+| Failure | What to check |
+| --- | --- |
+| Release branch pushed but no PR | Check for an existing PR. If absent, review the pushed branch and open its PR to `main` with `skip-changeset`. |
+| Verification, identity or build | No Worker deployment has started in this run. Check the commit, tag, archive and failing test. |
+| Companion, D1 or web deploy | Earlier steps may already be live. Inspect both Workers and list pending migrations on the affected database. A Worker rollback does not undo SQL. |
+| Live smoke check | The web Worker may already be serving traffic. Check the build ID and catalog at the target origin before retrying. |
+| Publish only | Production is already live. Check the Releases page, then rerun the failed publication job if needed. |
+
+For a transient error, retry the failed jobs on the same verified commit after confirming no newer release supersedes it. For a code or schema fix, ship a new patch through the same flow. Keep SQL compatible with the previous web Worker. A rollback to a version before 1.1.0 can re-enable legacy Dialer credentials.
+
+## Deployment setup
+
+This is one-time work for operators. A routine release uses the existing environments. If you fork the project, replace the production names, IDs, domains, sender and public keys in both Wrangler configs and the hardcoded production smoke-test origin in the workflow before enabling deployments.
+
+1. **Choose one deployment path.** Disconnect automatic Git builds on both production Workers in Cloudflare. A direct deploy can bypass tag checks and D1 migrations. Keep staging separate from production data and secrets.
+2. **Provision isolated resources.** Production uses the checked-in [web](../wrangler.jsonc) and [companion](../workers/reminder-agent/wrangler.jsonc) configs. Staging configs are generated during deployment. Set up these resources in the target account.
+
+   | Resource | Production | Staging |
+   | --- | --- | --- |
+   | Web Worker | `terminal-bli-net` | `terminal-bli-net-staging` |
+   | Service-only Worker | `terminal-reminder-agent` | `terminal-reminder-agent-staging` |
+   | D1 | `dialer-db` | `dialer-db-staging` |
+   | R2 | `dialer-files` | `dialer-files-staging` |
+   | KV | Namespace bound as `KV` | Separate namespace with its own ID |
+
+3. **Prepare runtime secrets in Cloudflare.** Create private placeholder Workers if needed before the first deployment. Set a distinct random `EMAIL_SECRET` on each companion and authorize the reminder sender. Give each web Worker a `TURNSTILE_SECRET` matching its own widget and hostname. The web config requires this before deploy. Add provider keys on the relevant web Worker for chat. Keep real credentials out of the repo, logs and changesets.
+4. **Protect the release path.** In GitHub, restrict the `staging` environment to the `main` branch and `production` to `v*` tags. Protect tag creation, updates and deletion, allowing authorized release maintainers to create tags. Require the `changeset present` check on PRs to main. If a second approval is needed before deployment, configure environment reviewers.
+5. **Set deployment credentials.** In each GitHub environment save `CLOUDFLARE_ACCOUNT_ID` and its own `CLOUDFLARE_API_TOKEN` as environment secrets. The deployed configuration uses account-level write permissions for Workers Scripts, Workers KV Storage, Workers R2 Storage and D1. These tokens can affect other resources in the same account, including production. Separate token names alone do not enforce isolation. Limit access to workflows, rotate each token separately and use separate accounts for stronger isolation.
+6. **Set the five staging environment variables.** The web Worker is publicly reachable on its staging hostname after deployment. Use isolated test data. Keep the staging mailbox dedicated to testing.
+
+   | Variable | Value |
+   | --- | --- |
+   | `STAGING_D1_ID` | UUID of the staging database |
+   | `STAGING_KV_ID` | 32-character hex ID of the staging namespace |
+   | `STAGING_ORIGIN` | Public staging HTTPS origin without a path or trailing slash, e.g. `https://terminal-bli-net-staging.example.workers.dev` |
+   | `STAGING_TURNSTILE_SITE_KEY` | Public key of the staging widget |
+   | `STAGING_EMAIL_RECIPIENT` | One verified destination allowed to receive staging reminders |
+
+Use a push to `main` to exercise staging first. Confirm the web app, Turnstile and intended reminder delivery separately. The automated smoke test only checks the build and catalog.

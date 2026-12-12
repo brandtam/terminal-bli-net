@@ -1,5 +1,5 @@
 <div class="readme">
-	<h3>README.TXT — Terminal v1.0</h3>
+	<h3>README.TXT — Terminal</h3>
 	<p>
 		Terminal is a desktop OS that lives in a browser tab. Apps run inside it. You drag windows. You
 		open the menu bar. You change the timezone by clicking the clock. The whole thing is meant to
@@ -15,9 +15,9 @@
 	</ul>
 	<h3>KEYBOARD SHORTCUTS</h3>
 	<ul>
-		<li><span class="kbd">⌘N</span> open the default app for whatever's focused</li>
+		<li><span class="kbd">⌘N</span> run the active app’s New command if available</li>
 		<li><span class="kbd">⌘W</span> close the front window</li>
-		<li><span class="kbd">⌘,</span> open Tweaks (preferences)</li>
+		<li><span class="kbd">⌘,</span> open app preferences or System Preferences</li>
 	</ul>
 	<h3>THE CLOCK</h3>
 	<p>
@@ -33,8 +33,14 @@
 	<h3>FAQ</h3>
 	<p><b>What's the deal with the airing rule?</b> Open chatrbot's Help menu.</p>
 	<p>
-		<b>Where's my data?</b> localStorage. There is no server. Closing the tab loses nothing; clearing
-		site data loses everything.
+		<b>Where's my data?</b> This browser keeps the disk manifest and preferences in localStorage and
+		binary files in IndexedDB. Before clearing site data, click the desktop and choose
+		<b>Special → Backup Terminal HD…</b> in Finder. Keep backups private. They can contain conversations
+		and recordings.
+	</p>
+	<p>
+		Dialer accounts and online posts live on the server. Chat sends messages to an AI provider.
+		Restoring a disk does not restore your sign-in.
 	</p>
 	<p><b>Why does it look like this?</b> Because we like it.</p>
 </div>

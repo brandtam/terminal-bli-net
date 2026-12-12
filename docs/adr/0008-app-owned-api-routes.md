@@ -2,7 +2,7 @@
 
 Apps may own a server side. Their routes, queries, Durable Objects, and cron work live in app-named spaces with single-point registration, and the site moves from Cloudflare Pages to a Workers deploy so one artifact can carry all of it.
 
-## Context
+## Context at the time of the decision
 
 ADR 0004 made adding an app a manifest entry plus zero-prop components — zero OS edits — and ADR 0007 extended that to the store catalog. Every app so far is client-only, so the rule has never been tested against server code.
 
@@ -26,15 +26,15 @@ The deploy platform forces the question. The site ships as Cloudflare Pages via 
 - The DO export barrel — Workers requires DO classes exported from the entry module; one re-export line per class.
 - The cron dispatch table — one `scheduled()` handler dispatches to per-app handlers; one entry per app.
 
-**Install gates the client; server access control is app auth.** "Installed" is a fact in the browser's localStorage — the server has no way to verify it, so server logic must never gate on it: it would be trusting a client-supplied claim. Routes ship with the deploy and are technically reachable by anyone; what the server _can_ verify is credentials the app itself issues. The Dialer's chain is the pattern: install → open the app → claim a handle → receive a session token → the server accepts writes against that token, with rate limits per handle. Uninstalled users are shut out in practice because the only path to a credential is the app UI, but the enforced wall is the credential, not the install bit. Server data is shared world state — uninstalling the app deletes nothing server-side.
+**Authenticate on the server.** Anyone can call a public route directly, including registration. Installation is local UI state. Dialer verifies Turnstile on registration in production and checks server-issued sessions on protected routes. WebSocket upgrades consume a single-use, 30-second ticket bound to the board and issuing session. Only the ticket travels in the URL. Uninstalling the app leaves shared server data intact.
 
 **Degradation is mandatory.** An app with a server side must define its behavior when the API is unreachable and must not soft-lock (the Dialer renders canon-only boards behind a `LOCAL MODE` banner). The server being down may shrink an app; it may not brick it.
 
 ## Consequences
 
-The Pages → Workers migration is a prerequisite work item before the Dialer: wrangler config, deploy pipeline, and dashboard settings change, and self-hosters need Upgrade Notes in the changeset. Runtime behavior of existing routes (`/api/chat`, `/api/data`, `/api/subscribe`, `/api/dev`) should not change — that is the migration's acceptance test.
+The Workers migration shipped with v1.1.0. [The web entry](../../src/worker/index.ts) wraps SvelteKit, re-exports [Durable Object classes](../../src/worker/durable-objects.ts) and dispatches [cron jobs](../../src/worker/cron.ts). The companion Worker hosts ReminderAgent and the Spend Ledger. See the [release guide](../changesets.md) for deployment order.
 
-Adding a server-backed app is then: the manifest entry and components (ADR 0004), plus `src/routes/api/<appId>/`, `src/lib/server/<appId>/`, and one namespaced entry in each of the three registration points. Nothing else.
+Add only the registrations the app needs. Also declare types for new bindings in [app.d.ts](../../src/app.d.ts), supply migrations for schema changes and check that [staging configuration](../../scripts/deploy-ci.js) points at separate resources.
 
 Guardrails extend to the server side:
 
@@ -43,4 +43,4 @@ Guardrails extend to the server side:
 
 Local dev keeps working through miniflare, which emulates D1, R2, Durable Objects, and cron locally; an app's server side must be exercisable locally with no cloud resources.
 
-_Amended 2026-07-12 (Dialer entry build):_ "exercisable with `pnpm dev`" was too strong. `pnpm dev` (getPlatformProxy) emulates D1/R2/KV but cannot host same-worker Durable Object classes, so under `pnpm dev` an app's DO-backed routes fail and the app must exercise its degraded path instead (the Dialer's LOCAL MODE). The full-stack local loop is `pnpm build && wrangler dev --test-scheduled`, which hosts DOs and cron in miniflare with no cloud resources. Both loops are part of the contract: `pnpm dev` proves degradation, `wrangler dev` proves the server side.
+_Amended 2026-07-12 (Dialer entry build):_ "exercisable with `pnpm dev`" was too strong. `pnpm dev` (getPlatformProxy) emulates D1/R2/KV but cannot host same-worker Durable Object classes, so under `pnpm dev` an app's DO-backed routes fail and the app must exercise its degraded path instead (the Dialer's LOCAL MODE). The local Worker loop is `pnpm build && pnpm exec wrangler dev --test-scheduled`, which hosts DOs and cron in miniflare with no cloud resources. Both loops are part of the contract: `pnpm dev` proves degradation, `wrangler dev` proves the server side.

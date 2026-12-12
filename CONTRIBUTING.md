@@ -4,33 +4,17 @@ Thanks for poking at Terminal. This is a personal project, but clean contributio
 
 ## Setup
 
-```bash
-pnpm install
-pnpm dev          # http://localhost:5173
-```
-
-No API keys are needed to boot the OS and look around. Chat features need a key — copy `.env.example` to `.env` and add `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`).
+Use [Start Here](docs/start-here.md) to install dependencies, run the desktop and branch from `main`. The [development guide](docs/development.md) explains local storage, Worker bindings, Rust and browser tests.
 
 ## Before you open a PR
 
-Run the same checks CI does:
+- Keep commits focused. Explain how to reproduce the original problem and how you verified the fix. Use strict TypeScript and remove debugging output.
+- Run `pnpm check`, `pnpm lint` and `pnpm test:unit`. For browser changes run `pnpm test`. See the [verification workflow](.github/workflows/verify.yml) for the complete CI matrix.
+- For a new app, follow [Writing an app](docs/writing-an-app.md) and [Hello World](examples/hello-world/README.md). Check [architecture decisions](docs/adr/) before changing persistence, routing or registration. Update the docs and desktop help together when the storage model changes.
+- For [shows and channels](docs/development.md#shows-and-channels), check bot files and validate the full schedule against the catalog.
+- Add one [changeset](docs/changesets.md#changeset-format) with `pnpm changeset:add` for changes to user behavior, app authoring, storage, deployments or public docs. Run `pnpm changeset:check-pr`. For work with no release impact, explain why and request the `skip-changeset` label.
 
-```bash
-pnpm check        # svelte-check / TypeScript
-pnpm lint         # prettier + eslint
-pnpm test:unit    # vitest
-pnpm test         # playwright (end-to-end)
-```
-
-`pnpm format` rewrites files to the prettier config. Keep TypeScript strict — no `any`, no `@ts-ignore`, no stray `console.log`.
-
-## Writing an app
-
-Apps are first-class and don't touch OS code. See **[Writing an app](docs/writing-an-app.md)** and the **[Hello World example](examples/hello-world/)**. New bots and channels are plain JSON under `bots/` and `channels/`; `pnpm lint:bots` validates them.
-
-## Commits
-
-Small, focused commits with a clear subject line. If a change is user-facing or release-worthy, add a changeset (`pnpm changeset`) so it lands in the changelog.
+Open the PR against `main`. Review all CI results. Merging deploys staging automatically. Maintainers use a [release PR and tag](docs/changesets.md#release-maintainer-workflow) for production.
 
 ## Content & IP
 

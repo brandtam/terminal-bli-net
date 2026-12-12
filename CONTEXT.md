@@ -1,44 +1,23 @@
-# Context — Ubiquitous Language
+# Terminal OS glossary
 
-This is a glossary, not a spec. It pins the terms the code and docs must use
-consistently. Implementation details live in `docs/adr/` and `docs/prd/`.
+See the [architecture map](docs/terminalos-architecture.md) for code paths and the [decision records](docs/adr/) for design tradeoffs.
+
+## Desktop and storage
+
+- **App manifest** — a declaration in `MANIFESTS` that supplies identity, launch behavior, windows, menus, icon and optional Computer Store listing.
+- **Ownership** — a store app is on My Shelf. **Installation** means Terminal HD contains its app file. A user can own an app without installing it.
+- **Window ID** — the address of a window. An exact ID can open one shared window. A prefix such as `player:` carries an argument such as a file ID.
+- **Disk manifest** — the localStorage record of Terminal HD's volume and nodes. Blob bodies live in IndexedDB.
+- **Backup** — a portable image of Terminal HD that can include preferences and conversations. A restored disk gets a new local scope. Dialer logins and chat verification tokens are device-local.
 
 ## Cost control
 
-The bounded context that protects the owner's LLM budget on the public chat
-endpoint. Its job: a request either gets served within budget, or it is refused
-— spend must never exceed the configured ceilings.
+These terms describe the [public chat endpoint](src/routes/api/chat/+server.ts). Dialer moderation has its own review limit. See [ADR 0005](docs/adr/0005-exact-spend-enforcement.md) for accounting assumptions.
 
-- **Spend Ledger** — the authority that decides whether a chat request may spend
-  money, and records what it spent. It is the single source of truth for every
-  *dollar* limit. Accessed through one interface (a port) with swappable
-  backends; the exact backend lives in a Durable Object. Not to be confused with
-  the per-IP rate throttle, which is a fairness control, not a money authority.
-
-- **Reservation** — a hold the Spend Ledger places against a ceiling at the
-  moment a request is admitted, sized to the request's *worst-case* cost. A
-  reservation makes in-flight, not-yet-spent money visible to concurrent
-  requests, so the ceiling reflects money *committed* rather than only money
-  already spent. Reservations expire on their own if never reconciled.
-
-- **Reconciliation** — replacing a Reservation's worst-case estimate with the
-  request's *actual* token cost once the response finishes: the difference is
-  refunded (actual < reserved) or, rarely, topped up. After reconciliation the
-  ledger reflects true spend.
-
-- **Daily Circuit Breaker** — the global, all-visitors ceiling on spend (and on
-  request count) for one UTC day. The master stop: when tripped, the site stops
-  spending until the next day regardless of who is asking.
-
-- **Monthly Provider Cap** — the per-provider ceiling on spend for one UTC month
-  (e.g. Claude and OpenAI each have their own). A provider over its cap is
-  skipped in the fallback order; when all are over, chat is unavailable.
-
-- **Turnstile Gate** — the Cloudflare Turnstile proof-of-human check the chat
-  endpoint requires before spending money. It removes scripted/automated
-  traffic, which is what keeps a single human's worst case small.
-
-- **Fail Closed** — when the Spend Ledger cannot be reached, a chat request is
-  *refused* (production). The absence of a working money authority is treated as
-  "no budget," never as "unlimited budget." (Development fails *open* via an
-  in-memory ledger so local work needs no deployed authority.)
+- **Spend Ledger** — the authority for chat spending. A single Durable Object per deployment serializes admissions and settlements. KV provides a separate approximate per-IP throttle.
+- **Reservation** — a hold for one provider's estimated worst-case cost. An admitted request can reserve several providers for fallback. Every hold counts against both daily and monthly headroom.
+- **Reconciliation** — settling a live hold once against the original provider and UTC buckets. The route releases unattempted fallbacks and charges attempted calls at full reservation value when reliable usage is missing. A 60-second hold retains its budget through a ten-minute settlement grace period. A later admission commits unresolved holds at full value.
+- **Daily Circuit Breaker** — shared dollar and request ceilings for a UTC day. The request counter includes ledger refusals for insufficient dollar headroom.
+- **Monthly Provider Cap** — the dollar ceiling for one provider in a UTC month. A candidate that cannot fit is skipped. If no candidate fits, the request is denied.
+- **Turnstile Gate** — chat accepts a verified challenge or a valid signed chat session token. The token lasts 30 minutes. This check alone does not grant budget.
+- **Fail Closed** — production denies chat spend when the ledger is missing or unreachable. The [factory](src/lib/server/spend-ledger/factory.ts) permits an in-memory substitute only in development or tests when the binding is absent and `SPEND_LEDGER_REQUIRED` is not `true`. The checked-in web Worker configuration requires the binding.
