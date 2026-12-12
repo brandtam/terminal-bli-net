@@ -171,13 +171,20 @@ async function hardDelete(env: CronEnv, cleanedBoards: Set<string>): Promise<voi
 	let cursor: string | undefined;
 	do {
 		const listing: R2Objects = await env.DIALER_FILES.list({ cursor });
-		for (const object of listing.objects) {
-			if (object.uploaded.getTime() > cutoff) continue;
-			const row = await db
-				.prepare('SELECT 1 FROM files WHERE r2_key = ?1')
-				.bind(object.key)
-				.first();
-			if (!row) await env.DIALER_FILES.delete(object.key);
+		const candidates = listing.objects
+			.filter((o) => o.uploaded.getTime() <= cutoff)
+			.map((o) => o.key);
+		if (candidates.length) {
+			// A JSON array uses one D1 parameter even for a full R2 listing.
+			const missing = await db
+				.prepare(
+					`SELECT value AS key FROM json_each(?1)
+ WHERE NOT EXISTS (SELECT 1 FROM files WHERE r2_key = value)`
+				)
+				.bind(JSON.stringify(candidates))
+				.all<{ key: string }>();
+			if (missing.results.length)
+				await env.DIALER_FILES.delete(missing.results.map((row) => row.key));
 		}
 		cursor = listing.truncated ? listing.cursor : undefined;
 	} while (cursor);
