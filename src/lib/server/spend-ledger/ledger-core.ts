@@ -98,7 +98,7 @@ export class LedgerCore {
 	constructor(opts: LedgerCoreOptions) {
 		this.ceilings = opts.ceilings;
 		this.ttlMs = opts.reservationTtlMs;
-		this.commitExpired = opts.expiryPolicy === 'commit';
+		this.commitExpired = opts.expiryPolicy !== 'refund';
 		this.newId = opts.idFactory ?? (() => crypto.randomUUID());
 		this.emit = opts.emit ?? (() => {});
 		this.committedDaily = new Map(Object.entries(opts.state?.committedDaily ?? {}));

@@ -25,6 +25,7 @@ function makeCore(ceilings: Partial<LedgerCeilings> = {}, ttlMs = 60_000): Ledge
 			...ceilings
 		},
 		reservationTtlMs: ttlMs,
+		expiryPolicy: 'refund', // Provisional holds only.
 		idFactory: () => `r${++n}`
 	};
 	return new LedgerCore(opts);
@@ -225,8 +226,7 @@ describe('streaming reservations', () => {
 				monthlyProviderUsd: { openai: 100, claude: 100 },
 				...overrides
 			},
-			reservationTtlMs: 60000,
-			expiryPolicy: 'commit'
+			reservationTtlMs: 60000
 		});
 	}
 	const later = new Date(NOW.getTime() + 61_000);
