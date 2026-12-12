@@ -1,5 +1,6 @@
 import { sveltekit } from '@sveltejs/kit/vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import adapter from '@sveltejs/adapter-cloudflare';
 import { configDefaults, defineConfig } from 'vitest/config';
 import { readFileSync } from 'fs';
 import { visualizer } from 'rollup-plugin-visualizer';
@@ -16,7 +17,16 @@ export default defineConfig(({ mode }) => {
 			// SvelteKit's dev-server lifecycle leaves file handles open under Vitest.
 			// Unit tests only need Svelte compilation and $lib aliasing, so use the
 			// lighter Svelte plugin there and keep SvelteKit for app dev/build.
-			isTest ? svelte() : sveltekit(),
+			isTest
+				? svelte({ preprocess: vitePreprocess() })
+				: sveltekit({
+						preprocess: vitePreprocess(),
+						// Keep adapter output separate from the entry that adds Durable Objects and cron.
+						adapter: adapter({
+							config: 'wrangler.adapter.jsonc',
+							platformProxy: { configPath: 'wrangler.jsonc', remoteBindings: false }
+						})
+					}),
 			// Bundle visualizer — only added for an analyze build, so normal builds and
 			// dev are untouched. `as never` bridges the Rollup/Vite plugin-type gap.
 			...(analyze
@@ -30,6 +40,9 @@ export default defineConfig(({ mode }) => {
 					]
 				: [])
 		],
+		// Share Svelte context and Kit's HttpError class on cold dev requests.
+		// Prebundling duplicates can turn a route's intended 400 into a 500.
+		ssr: { optimizeDeps: { exclude: ['svelte', '@sveltejs/kit'] } },
 		resolve: {
 			alias: {
 				$lib: new URL('./src/lib', import.meta.url).pathname,

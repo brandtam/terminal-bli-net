@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	handleEmail,
+	handleLedger,
 	handleConfirm,
 	handleSubscribe,
 	parseSubscribePayload,
@@ -188,3 +189,11 @@ describe('handleEmail', () => {
 		expect(message.setReject).toHaveBeenCalledWith('Invalid unsubscribe signature');
 	});
 });
+
+it.each([null, { nowMs: 1e20 }])(
+	'rejects invalid ledger clocks before resolving a stub (%j)',
+	async (body) => {
+		const response = await handleLedger(makeRequest(body), {} as ReminderWorkerEnv);
+		expect(response.status).toBe(400);
+	}
+);

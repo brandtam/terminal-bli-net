@@ -15,16 +15,16 @@ import type {
 	TerminalVolume
 } from './types';
 import { ok, fail } from './errors';
-import { generateUniqueId, hasSiblingConflict } from './names';
+import { generateUniqueId, normalizeNameForComparison } from './names';
 import { derivePath } from './paths';
 import { resolveAlias as resolveAliasTarget, buildFingerprint } from './aliases';
 import { getSystemApps, getDesktopAliasApps, getAppDef } from '../apps/app-library';
 import { getAppWindowId } from '../apps/app-install';
 import { findAppFile, isOwned as checkOwned, deriveOwnedApps } from '../apps/software-shop';
 import type { UndoRecord } from './operations';
-import { buildBackup, validateBackup, previewBackup, validateDiskForExport } from './backup';
+import { buildBackup, preflightBackup, previewBackup, validateDiskForExport } from './backup';
 import type { BackupFile, BackupFileV3, BackupPreferences, BackupRestoreResult } from './backup';
-import { arrayBufferToBase64, base64ToArrayBuffer } from './storage/base64';
+import { backupEncoder, base64ToArrayBuffer } from './storage/base64';
 import type { ManifestStore, BodyStore, BodyEntry } from './storage/storage-types';
 import { InMemoryManifestStore, InMemoryBodyStore } from './storage/storage-types';
 import { computeDiskUsage } from './usage';
@@ -56,7 +56,11 @@ import {
 	APPDATA_ID
 } from './well-known-ids';
 
-const VOLUME_ID = 'volume_terminal_hd';
+import { appDataFolder, VOLUME_ID } from './disk-graph';
+import { exclusive } from './storage/transaction';
+
+// Resolve generated names only after earlier queued edits have entered the batch.
+type FileName = string | (() => string);
 
 type TerminalFsSnapshot = {
 	volume: TerminalVolume;
@@ -153,75 +157,6 @@ Cancel any time. Pricing in fake dollars. Real dollars also fine.`;
  */
 const NON_FILE_APPS = new Set(['finder', 'trash', 'system', 'welcome']);
 
-/**
- * Generate a copy name: "Foo" -> "Foo copy", "Foo copy 2", etc.
- * Avoids case-insensitive conflicts with existing siblings.
- */
-function generateCopyName(baseName: string, siblings: { name: string }[]): string {
-	const copyName = `${baseName} copy`;
-	if (!hasSiblingConflict(copyName, siblings)) return copyName;
-	let i = 2;
-	while (hasSiblingConflict(`${baseName} copy ${i}`, siblings)) i++;
-	return `${baseName} copy ${i}`;
-}
-
-/**
- * Deep-duplicate a node and all its descendants, assigning new IDs.
- * Returns an array of all newly created nodes.
- */
-function deepDuplicate(
-	nodeId: NodeId,
-	newParentId: NodeId,
-	nodes: Map<NodeId, FsNode>,
-	volumeId: string,
-	now: number
-): FsNode[] {
-	const source = nodes.get(nodeId);
-	if (!source) return [];
-
-	const newId = generateUniqueId();
-	const created: FsNode[] = [];
-
-	if (source.kind === 'folder') {
-		const clone: FsFolder = {
-			...source,
-			id: newId,
-			parentId: newParentId,
-			createdAt: now,
-			updatedAt: now
-		};
-		created.push(clone);
-
-		// Recursively clone children
-		for (const n of nodes.values()) {
-			if (n.parentId === nodeId) {
-				created.push(...deepDuplicate(n.id, newId, nodes, volumeId, now));
-			}
-		}
-	} else if (source.kind === 'file') {
-		const clone: FsFile = {
-			...source,
-			id: newId,
-			parentId: newParentId,
-			createdAt: now,
-			updatedAt: now
-		};
-		created.push(clone);
-	} else {
-		// alias
-		const clone: FsAlias = {
-			...source,
-			id: newId,
-			parentId: newParentId,
-			createdAt: now,
-			updatedAt: now
-		};
-		created.push(clone);
-	}
-
-	return created;
-}
-
 export class TerminalFS {
 	private volume: TerminalVolume;
 	private nodes: Map<NodeId, FsNode>;
@@ -231,9 +166,16 @@ export class TerminalFS {
 	private watcherRegistry = new WatcherRegistry();
 	private broadcastChannel: BroadcastChannel | null = null;
 	private persistTimer: ReturnType<typeof setTimeout> | null = null;
-	private persistResolvers: Array<{
-		resolve: (v: FsResult<void>) => void;
-	}> = [];
+	private revision: string | null | undefined;
+	private batchSnapshot: TerminalFsSnapshot | null = null;
+	private pendingBodies: BodyEntry[] = [];
+	private pendingEvents: FsChangeEvent[] = [];
+	private needsGc = false;
+	private committing: Promise<void> | null = null;
+	private queuedEdits: Array<() => void> = [];
+	private replacing = false;
+	private diskGeneration = 0;
+	private persistResolvers: Array<(result: FsResult<void>) => void> = [];
 
 	private constructor(
 		volume: TerminalVolume,
@@ -247,22 +189,47 @@ export class TerminalFS {
 		this.manifest = manifest;
 		this.bodies = bodies;
 
-		if (enableBroadcast && typeof BroadcastChannel !== 'undefined') {
-			this.broadcastChannel = new BroadcastChannel('terminalos-fs');
-			this.broadcastChannel.onmessage = (e: MessageEvent) => {
-				const event = e.data as FsChangeEvent;
-				if (event && event.operation) {
-					this.reloadFromManifest().then(() => {
-						this.watcherRegistry.notify({ ...event, remote: true });
-					});
-				}
-			};
-		}
+		this.revision = manifest.lastRevision;
+		if (enableBroadcast) this.connect();
 	}
 
-	private async persist(): Promise<FsResult<void>> {
-		const nodes = Array.from(this.nodes.values());
-		return this.manifest.save(this.volume, nodes);
+	private connect() {
+		if (typeof BroadcastChannel === 'undefined') return;
+		this.broadcastChannel = new BroadcastChannel('terminalos-fs');
+		this.broadcastChannel.onmessage = (e: MessageEvent<FsChangeEvent>) => {
+			const event = e.data;
+			if (event?.operation)
+				void this.reloadFromManifest(event).catch(() => {
+					/* Keep the last readable disk. */
+				});
+		};
+	}
+
+	// Local credentials survive reloads but never follow a restored disk.
+	get localScope() {
+		return this.manifest.localScope;
+	}
+
+	private async save(
+		volume = this.volume,
+		nodes = Array.from(this.nodes.values()),
+		localScope = this.localScope
+	): Promise<FsResult<void>> {
+		const result = await this.manifest.save(volume, nodes, this.revision, localScope);
+		if (result.ok) this.revision = this.manifest.lastRevision;
+		return result;
+	}
+
+	private async checkedWrite<T>(write: () => Promise<FsResult<T>>): Promise<FsResult<T>> {
+		try {
+			return await exclusive(async () => {
+				if (this.manifest.revision?.() !== this.revision)
+					return fail<T>('disk_busy', 'Terminal HD changed in another tab. Retry the command.');
+				return write();
+			});
+		} catch (error) {
+			return fail('corrupt_disk', 'Terminal HD write failed', error);
+		}
 	}
 
 	private cloneVolume(volume: TerminalVolume): TerminalVolume {
@@ -279,20 +246,14 @@ export class TerminalFS {
 	}
 
 	private restoreState(snapshot: TerminalFsSnapshot): void {
-		this.volume = this.cloneVolume(snapshot.volume);
-		this.nodes = new Map(snapshot.nodes);
+		this.volume = snapshot.volume;
+		this.nodes = snapshot.nodes;
 		this.lastUndo = snapshot.lastUndo;
 	}
 
-	private setLastUndo(record: UndoRecord): boolean {
+	private setLastUndo(record: UndoRecord | null): boolean {
 		const shouldCollectGarbage = this.undoRecordRetainsBlobBodies(this.lastUndo);
 		this.lastUndo = record;
-		return shouldCollectGarbage;
-	}
-
-	private clearLastUndo(): boolean {
-		const shouldCollectGarbage = this.undoRecordRetainsBlobBodies(this.lastUndo);
-		this.lastUndo = null;
 		return shouldCollectGarbage;
 	}
 
@@ -352,57 +313,134 @@ export class TerminalFS {
 		}
 	}
 
-	private debouncedPersist(): Promise<FsResult<void>> {
+	// Enter before looking up nodes or checking conflicts. Keep the idle path
+	// synchronous so same-turn edits still share a debounce window.
+	private afterCommit<T>(edit: () => Promise<FsResult<T>>): Promise<FsResult<T>> {
+		if (this.replacing) return Promise.resolve(fail('disk_busy', 'Terminal HD is being replaced'));
+		const generation = this.diskGeneration;
 		return new Promise((resolve) => {
-			this.persistResolvers.push({ resolve });
-			if (this.persistTimer) clearTimeout(this.persistTimer);
-			this.persistTimer = setTimeout(() => {
-				this.persistTimer = null;
-				const resolvers = this.persistResolvers.splice(0);
-				this.persist()
-					.then((result) => {
-						for (const r of resolvers) r.resolve(result);
-					})
-					.catch(() => {
-						const err = fail<void>('corrupt_disk', 'Persist failed unexpectedly');
-						for (const r of resolvers) r.resolve(err);
-					});
-			}, 250);
+			this.queuedEdits.push(() => {
+				if (this.replacing || generation !== this.diskGeneration)
+					resolve(fail('disk_busy', 'Terminal HD is being replaced or has changed'));
+				else resolve(edit());
+			});
 		});
 	}
 
-	async flushPersist(): Promise<void> {
-		if (this.persistTimer) {
-			clearTimeout(this.persistTimer);
-			this.persistTimer = null;
-			const resolvers = this.persistResolvers.splice(0);
-			const result = await this.persist();
-			for (const r of resolvers) r.resolve(result);
-		}
+	private beginBatch(): void {
+		this.batchSnapshot ??= this.snapshotState();
 	}
 
-	private async reloadFromManifest(): Promise<void> {
-		await this.flushPersist();
-		const loaded = await this.manifest.load();
-		if (loaded) {
-			this.nodes.clear();
-			for (const node of loaded.nodes) {
-				this.nodes.set(node.id, node);
-			}
-		}
-	}
-
-	private notifyChange(
+	private enqueue(
 		changedNodeIds: NodeId[],
 		changedFolderIds: NodeId[],
-		operation: string
-	): void {
-		const event: FsChangeEvent = {
-			changedNodeIds,
-			changedFolderIds,
-			operation,
-			remote: false
+		operation: string,
+		gc = false,
+		immediate = false
+	): Promise<FsResult<void>> {
+		this.pendingEvents.push({ changedNodeIds, changedFolderIds, operation, remote: false });
+		this.needsGc ||= gc;
+		const result = new Promise<FsResult<void>>((resolve) => this.persistResolvers.push(resolve));
+		if (this.persistTimer) clearTimeout(this.persistTimer);
+		if (immediate) void this.flushPersist();
+		else this.persistTimer = setTimeout(() => void this.flushPersist(), 250);
+		return result;
+	}
+
+	async flushPersist(): Promise<void> {
+		while (this.committing) await this.committing;
+		if (!this.batchSnapshot) return;
+		if (this.persistTimer) clearTimeout(this.persistTimer);
+		this.persistTimer = null;
+		const snapshot = this.batchSnapshot;
+		this.batchSnapshot = null;
+		const resolvers = this.persistResolvers.splice(0);
+		const bodies = this.pendingBodies;
+		const events = this.pendingEvents.splice(0);
+		const gc = this.needsGc;
+		this.needsGc = false;
+		this.committing = this.checkedWrite<void>(async () => {
+			for (const { bodyId, data } of bodies) {
+				const written = await this.bodies.write(bodyId, data);
+				if (!written.ok) return written;
+			}
+			return this.save(
+				this.volume,
+				Array.from(this.nodes.values()),
+				events.some((e) => e.operation === 'reinstall') ? generateUniqueId() : this.localScope
+			);
+		}).then(async (result) => {
+			if (!result.ok) {
+				this.restoreState(snapshot);
+				if (result.error.code === 'disk_busy') await this.refreshAfterConflict();
+			} else await this.collectGarbageAfterCommit(gc);
+			try {
+				if (result.ok) {
+					for (const event of events) this.notifyChange(event);
+				}
+			} finally {
+				this.pendingBodies = [];
+				// Admit earlier edits before a caller can issue its next command.
+				this.committing = null;
+				for (const resume of this.queuedEdits.splice(0)) resume();
+				for (const resolve of resolvers) resolve(result);
+			}
+		});
+		return this.committing;
+	}
+
+	private applyManifest(loaded: { volume: TerminalVolume; nodes: FsNode[] }): void {
+		this.diskGeneration++;
+		const nodes = new Map(loaded.nodes.map((node) => [node.id, node]));
+		this.nodes = nodes;
+		this.volume = {
+			...loaded.volume,
+			ownedApps: loaded.volume.ownedApps ?? deriveOwnedApps(nodes)
 		};
+		this.lastUndo = null;
+		this.revision = this.manifest.lastRevision;
+	}
+
+	private async refreshAfterConflict(onlyIfIdle = false): Promise<void> {
+		// Export does not own a write batch. Never replace edits started during its retry.
+		const busy = () => onlyIfIdle && (this.committing || this.batchSnapshot || this.replacing);
+		try {
+			await exclusive(async () => {
+				if (busy() || this.manifest.revision?.() === this.revision) return;
+				const loaded = await this.manifest.load();
+				if (!loaded || busy()) return;
+				const ids = [...new Set([...this.nodes.keys(), ...loaded.nodes.map((node) => node.id)])];
+				this.applyManifest(loaded);
+				// A missed broadcast gives us no narrower set of affected nodes.
+				this.watcherRegistry.notify({
+					operation: 'restore',
+					remote: true,
+					changedNodeIds: ids,
+					changedFolderIds: ids
+				});
+			});
+		} catch {
+			// Preserve the rolled-back snapshot if the durable disk is unreadable.
+		}
+	}
+
+	private async reloadFromManifest(event: FsChangeEvent): Promise<void> {
+		await this.flushPersist();
+		await exclusive(async () => {
+			if (this.committing || this.batchSnapshot) return;
+			// Several operation notifications can describe a single durable revision.
+			if (this.manifest.revision && this.manifest.revision() === this.revision) {
+				this.watcherRegistry.notify({ ...event, remote: true });
+				return;
+			}
+			const loaded = await this.manifest.load();
+			if (!loaded || this.committing || this.batchSnapshot) return;
+			this.applyManifest(loaded);
+			this.watcherRegistry.notify({ ...event, remote: true });
+		});
+	}
+
+	private notifyChange(event: FsChangeEvent): void {
 		this.watcherRegistry.notify(event);
 
 		try {
@@ -416,25 +454,29 @@ export class TerminalFS {
 		const manifestStore = manifest ?? new InMemoryManifestStore();
 		const bodyStore = bodies ?? new InMemoryBodyStore();
 
-		const loaded = await manifestStore.load();
-		if (loaded) {
-			const nodes = new Map<NodeId, FsNode>();
-			for (const node of loaded.nodes) {
-				nodes.set(node.id, node);
+		return exclusive(async () => {
+			const loaded = await manifestStore.load();
+			if (loaded) {
+				const nodes = new Map<NodeId, FsNode>();
+				for (const node of loaded.nodes) {
+					nodes.set(node.id, node);
+				}
+
+				// Migration: derive ownedApps from installed apps if missing
+				if (loaded.volume.ownedApps === undefined) {
+					loaded.volume.ownedApps = deriveOwnedApps(nodes);
+				}
+
+				return new TerminalFS(loaded.volume, nodes, manifestStore, bodyStore);
 			}
 
-			// Migration: derive ownedApps from installed apps if missing
-			if (loaded.volume.ownedApps === undefined) {
-				loaded.volume.ownedApps = deriveOwnedApps(nodes);
-			}
-
-			return new TerminalFS(loaded.volume, nodes, manifestStore, bodyStore);
-		}
-
-		// No existing disk — create a clean one
-		const fs = TerminalFS.createCleanDisk(manifestStore, bodyStore);
-		await fs.persist();
-		return fs;
+			// No existing disk — create a clean one
+			const fs = TerminalFS.createCleanDisk(manifestStore, bodyStore);
+			const saved = await fs.save();
+			if (!saved.ok) throw new Error(saved.error.message);
+			fs.connect();
+			return fs;
+		});
 	}
 
 	static createCleanDisk(manifest?: ManifestStore, bodies?: BodyStore): TerminalFS {
@@ -443,17 +485,15 @@ export class TerminalFS {
 		const now = Date.now();
 		const nodes = new Map<NodeId, FsNode>();
 
-		// 1. Volume — store apps must be bought; a clean disk owns none.
-		const preOwnedStoreApps: AppId[] = [];
 		const volume: TerminalVolume = {
 			id: VOLUME_ID,
 			name: 'Terminal HD',
 			kind: 'local',
 			rootNodeId: ROOT_ID,
-			ownedApps: preOwnedStoreApps
+			ownedApps: []
 		};
 
-		// 2. Root folder
+		// Root folder
 		const root: FsFolder = {
 			id: ROOT_ID,
 			volumeId: VOLUME_ID,
@@ -466,7 +506,7 @@ export class TerminalFS {
 		};
 		nodes.set(ROOT_ID, root);
 
-		// 3. System folders
+		// System folders
 		const systemFolders: { id: NodeId; name: string }[] = [
 			{ id: APPLICATIONS_ID, name: 'Applications' },
 			{ id: DOCUMENTS_ID, name: 'Documents' },
@@ -490,37 +530,11 @@ export class TerminalFS {
 			nodes.set(sf.id, folder);
 		}
 
-		// AppData container lives under /System. It's system-flagged (protected
-		// from casual deletion) but NOT hidden, so each app's files ride in the
-		// manifest backup automatically.
-		const appDataFolder: FsFolder = {
-			id: APPDATA_ID,
-			volumeId: VOLUME_ID,
-			kind: 'folder',
-			parentId: SYSTEM_ID,
-			name: 'AppData',
-			flags: { system: true, protected: true },
-			createdAt: now,
-			updatedAt: now
-		};
-		nodes.set(APPDATA_ID, appDataFolder);
+		nodes.set(APPDATA_ID, appDataFolder(VOLUME_ID, now));
 
-		// 4. Seed app file nodes
-		//    - system apps go into /Applications
-		//    - non-file apps (finder, trash) are never created as files
-		// System Preferences and About This Terminal have no /System icons — they
-		// are reached from the Apple menu — so nothing seeds into /System here.
-		const appsToSeed = getSystemApps();
-
-		const appFileIds = new Map<string, NodeId>(); // appId -> file nodeId
-		const seenAppIds = new Set<string>();
-
-		for (const appDef of appsToSeed) {
-			if (NON_FILE_APPS.has(appDef.id)) continue;
-			if (seenAppIds.has(appDef.id)) continue;
-			seenAppIds.add(appDef.id);
-
-			const parentId = APPLICATIONS_ID;
+		const appFileIds = new Map<string, NodeId>();
+		for (const appDef of getSystemApps()) {
+			if (NON_FILE_APPS.has(appDef.id) || appFileIds.has(appDef.id)) continue;
 			const fileId = generateUniqueId();
 			appFileIds.set(appDef.id, fileId);
 
@@ -528,7 +542,7 @@ export class TerminalFS {
 				id: fileId,
 				volumeId: VOLUME_ID,
 				kind: 'file',
-				parentId,
+				parentId: APPLICATIONS_ID,
 				name: appDef.fileName,
 				fileType: 'app',
 				opensWith: appDef.id,
@@ -543,10 +557,7 @@ export class TerminalFS {
 			nodes.set(fileId, file);
 		}
 
-		// 5. Desktop aliases for apps with desktopAliasByDefault
-		const desktopApps = getDesktopAliasApps();
-
-		for (const appDef of desktopApps) {
+		for (const appDef of getDesktopAliasApps()) {
 			const targetFileId = appFileIds.get(appDef.id);
 			if (!targetFileId) continue;
 
@@ -574,7 +585,7 @@ export class TerminalFS {
 			nodes.set(aliasId, alias);
 		}
 
-		// 6. Default documents
+		// Default documents
 		const readmeId = generateUniqueId();
 		const readmeFile: FsFile = {
 			id: readmeId,
@@ -667,15 +678,27 @@ export class TerminalFS {
 
 	// --- Mutations ---
 
-	/** Return the children of a given parent as an array of {name} objects. */
-	private siblings(parentId: NodeId): { name: string }[] {
-		const result: { name: string }[] = [];
-		for (const n of this.nodes.values()) {
-			if (n.parentId === parentId) {
-				result.push({ name: n.name });
-			}
+	availableName(
+		parentId: NodeId,
+		base: string,
+		extension = '',
+		reserveAppNames?: PersistedAppId
+	): string {
+		const first = base + extension;
+		if (!reserveAppNames && !this.exists(parentId, first)) return first;
+		const names = new Set<string>();
+		for (const node of this.nodes.values()) {
+			if (
+				node.parentId === parentId ||
+				(reserveAppNames && node.kind === 'file' && node.appId === reserveAppNames)
+			)
+				names.add(normalizeNameForComparison(node.name));
 		}
-		return result;
+		if (!names.has(normalizeNameForComparison(first))) return first;
+		for (let suffix = 2; ; suffix++) {
+			const candidate = base + ' ' + suffix + extension;
+			if (!names.has(normalizeNameForComparison(candidate))) return candidate;
+		}
 	}
 
 	/** Check whether a node is protected or system-flagged. */
@@ -693,25 +716,46 @@ export class TerminalFS {
 		return false;
 	}
 
-	/** Collect a node and all its descendants recursively. */
-	private collectDescendants(nodeId: NodeId): NodeId[] {
-		const result: NodeId[] = [nodeId];
-		for (const n of this.nodes.values()) {
-			if (n.parentId === nodeId) {
-				result.push(...this.collectDescendants(n.id));
+	// Index once per operation. Reverse the stack pushes to preserve the original
+	// depth-first order for watchers, undo and parent-before-child copying.
+	private *descendants(folderId: NodeId): Generator<FsNode> {
+		const children = new Map<NodeId, FsNode[]>();
+		for (const node of this.nodes.values()) {
+			if (node.parentId === null) continue;
+			const siblings = children.get(node.parentId);
+			if (siblings) siblings.push(node);
+			else children.set(node.parentId, [node]);
+		}
+		const stack = (children.get(folderId) ?? []).reverse();
+		children.delete(folderId);
+		while (stack.length) {
+			const node = stack.pop()!;
+			yield node;
+			const nested = children.get(node.id);
+			if (nested) {
+				for (let i = nested.length - 1; i >= 0; i--) stack.push(nested[i]);
 			}
 		}
-		return result;
 	}
 
-	async createFolder(parentId: NodeId, name: string): Promise<FsResult<FsFolder>> {
+	private checkDestination(parentId: NodeId, requestedName: FileName): FsResult<string> {
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
 
-		if (hasSiblingConflict(name, this.siblings(parentId))) {
+		const name = typeof requestedName === 'function' ? requestedName() : requestedName;
+		if (this.exists(parentId, name)) {
 			return fail('duplicate_name', `A node named "${name}" already exists in this folder`);
 		}
+
+		return ok(name);
+	}
+
+	async createFolder(parentId: NodeId, name: string): Promise<FsResult<FsFolder>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createFolder(parentId, name));
+		const valid = this.checkDestination(parentId, name);
+		if (!valid.ok) return valid;
 
 		const now = Date.now();
 		const nodeId = generateUniqueId();
@@ -724,7 +768,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.set(nodeId, folder);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -733,65 +777,37 @@ export class TerminalFS {
 			undoData: { type: 'delete_node', nodeId }
 		});
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsFolder>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([nodeId], [parentId], 'create_folder');
+		const persistResult = await this.enqueue(
+			[nodeId],
+			[parentId],
+			'create_folder',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(folder);
 	}
 
-	/**
-	 * Get (or lazily create) an app's private folder under /System/AppData/<appId>.
-	 *
-	 * Apps store their files here so they don't collide in the disk root. The
-	 * folder is named by the appId string — human-readable in Finder and stable
-	 * across reloads, so it's looked up by name each call rather than by a fixed
-	 * id.
-	 *
-	 * Self-healing: disks persisted before AppData existed won't have the
-	 * container node. If APPDATA_ID is missing, this recreates it under /System,
-	 * so no separate migration pass is needed.
-	 */
+	/** Find or create /System/AppData/<appId>, including the container on legacy disks. */
 	async getAppDataFolder(appId: PersistedAppId): Promise<FsResult<NodeId>> {
-		let created = false;
-		const snapshot = this.snapshotState();
-
-		// Ensure the /System/AppData container exists (seeded on clean disks,
-		// recreated here for older disks).
-		if (!this.nodes.has(APPDATA_ID)) {
-			const system = this.nodes.get(SYSTEM_ID);
-			if (!system) return fail('not_found', `System folder "${SYSTEM_ID}" not found`);
-
-			const now = Date.now();
-			const container: FsFolder = {
-				id: APPDATA_ID,
-				volumeId: this.volume.id,
-				kind: 'folder',
-				parentId: SYSTEM_ID,
-				name: 'AppData',
-				flags: { system: true, protected: true },
-				createdAt: now,
-				updatedAt: now
-			};
-			this.nodes.set(APPDATA_ID, container);
-			created = true;
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.getAppDataFolder(appId));
+		let existing: FsFolder | undefined;
+		for (const node of this.nodes.values()) {
+			if (node.parentId === APPDATA_ID && node.kind === 'folder' && node.name === appId) {
+				existing = node;
+				break;
+			}
 		}
+		if (existing && this.nodes.has(APPDATA_ID)) return ok(existing.id);
+		if (!this.nodes.has(APPDATA_ID)) {
+			if (!this.nodes.has(SYSTEM_ID))
+				return fail('not_found', `System folder "${SYSTEM_ID}" not found`);
 
-		// Find this app's folder by name within the container.
-		for (const n of this.nodes.values()) {
-			if (n.parentId === APPDATA_ID && n.kind === 'folder' && n.name === appId) {
-				if (created) {
-					const persistResult = await this.debouncedPersist();
-					if (!persistResult.ok) {
-						this.restoreState(snapshot);
-						return persistResult as FsResult<NodeId>;
-					}
-				}
-				return ok(n.id);
+			this.beginBatch();
+			this.nodes.set(APPDATA_ID, appDataFolder(this.volume.id, Date.now()));
+			if (existing) {
+				const result = await this.enqueue([APPDATA_ID], [SYSTEM_ID], 'create_folder');
+				return result.ok ? ok(existing.id) : result;
 			}
 		}
 
@@ -807,26 +823,23 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
+		this.beginBatch();
 		this.nodes.set(folderId, folder);
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<NodeId>;
-		}
-
-		this.notifyChange([folderId], [APPDATA_ID], 'create_folder');
+		const persistResult = await this.enqueue([folderId], [APPDATA_ID], 'create_folder');
+		if (!persistResult.ok) return persistResult;
 		return ok(folderId);
 	}
 
-	async createTextFile(parentId: NodeId, name: string, text: string): Promise<FsResult<FsFile>> {
-		const parent = this.nodes.get(parentId);
-		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
-		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
-
-		if (hasSiblingConflict(name, this.siblings(parentId))) {
-			return fail('duplicate_name', `A node named "${name}" already exists in this folder`);
-		}
+	async createTextFile(
+		parentId: NodeId,
+		requestedName: FileName,
+		text: string
+	): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createTextFile(parentId, requestedName, text));
+		const valid = this.checkDestination(parentId, requestedName);
+		if (!valid.ok) return valid;
 
 		const now = Date.now();
 		const nodeId = generateUniqueId();
@@ -835,45 +848,25 @@ export class TerminalFS {
 			volumeId: this.volume.id,
 			kind: 'file',
 			parentId,
-			name,
+			name: valid.value,
 			fileType: 'text',
 			opensWith: 'textedit',
 			bodyRef: { kind: 'inline-text', text },
 			createdAt: now,
 			updatedAt: now
 		};
-		const snapshot = this.snapshotState();
-		this.nodes.set(nodeId, file);
-
-		const shouldCollectGarbage = this.setLastUndo({
-			kind: 'create_file',
-			label: `Create file "${name}"`,
-			undoData: { type: 'delete_node', nodeId }
-		});
-
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsFile>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([nodeId], [parentId], 'create_file');
-		return ok(file);
+		return this.addFile(file);
 	}
 
 	async createFile(
 		parentId: NodeId,
-		name: string,
+		requestedName: FileName,
 		opts: { appId?: AppId; fileType?: FileType; text?: string }
 	): Promise<FsResult<FsFile>> {
-		const parent = this.nodes.get(parentId);
-		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
-		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
-
-		if (hasSiblingConflict(name, this.siblings(parentId))) {
-			return fail('duplicate_name', `A node named "${name}" already exists in this folder`);
-		}
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createFile(parentId, requestedName, opts));
+		const valid = this.checkDestination(parentId, requestedName);
+		if (!valid.ok) return valid;
 
 		const now = Date.now();
 		const nodeId = generateUniqueId();
@@ -882,7 +875,7 @@ export class TerminalFS {
 			volumeId: this.volume.id,
 			kind: 'file',
 			parentId,
-			name,
+			name: valid.value,
 			fileType: opts.fileType ?? 'data',
 			opensWith: opts.appId,
 			appId: opts.appId,
@@ -890,46 +883,22 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		const snapshot = this.snapshotState();
-		this.nodes.set(nodeId, file);
-
-		const shouldCollectGarbage = this.setLastUndo({
-			kind: 'create_file',
-			label: `Create file "${name}"`,
-			undoData: { type: 'delete_node', nodeId }
-		});
-
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsFile>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([nodeId], [parentId], 'create_file');
-		return ok(file);
+		return this.addFile(file);
 	}
 
 	async createBlobFile(
 		parentId: NodeId,
-		name: string,
+		requestedName: FileName,
 		data: ArrayBuffer,
 		opts: { appId?: AppId; opensWith?: PersistedAppId; fileType?: FileType; contentType?: string }
 	): Promise<FsResult<FsFile>> {
-		const parent = this.nodes.get(parentId);
-		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
-		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
-
-		if (hasSiblingConflict(name, this.siblings(parentId))) {
-			return fail('duplicate_name', `A node named "${name}" already exists in this folder`);
-		}
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createBlobFile(parentId, requestedName, data, opts));
+		const valid = this.checkDestination(parentId, requestedName);
+		if (!valid.ok) return valid;
 
 		const nodeId = generateUniqueId();
 		const bodyId: BodyId = `body_${generateUniqueId()}`;
-
-		// Write the bytes first so a quota failure aborts before a dangling node exists.
-		const w = await this.bodies.write(bodyId, data);
-		if (!w.ok) return w as FsResult<FsFile>;
 
 		const now = Date.now();
 		const bodyRef: BodyRef = {
@@ -943,19 +912,22 @@ export class TerminalFS {
 			volumeId: this.volume.id,
 			kind: 'file',
 			parentId,
-			name,
+			name: valid.value,
 			fileType: opts.fileType ?? 'data',
-			// appId is the creator; opensWith is the handler that opens it. They
-			// were collapsed before. Defaulting opensWith to appId keeps every
-			// existing caller unchanged; a caller that differs (a recording made by
-			// 'recorder' but opened by the system 'player') passes opensWith.
+			// The creator and handler can differ, e.g. Recorder and Player.
 			opensWith: opts.opensWith ?? opts.appId,
 			appId: opts.appId,
 			bodyRef,
 			createdAt: now,
 			updatedAt: now
 		};
-		const snapshot = this.snapshotState();
+		return this.addFile(file, { bodyId, data });
+	}
+
+	private async addFile(file: FsFile, body?: BodyEntry): Promise<FsResult<FsFile>> {
+		const { id: nodeId, parentId, name } = file;
+		this.beginBatch();
+		if (body) this.pendingBodies.push(body);
 		this.nodes.set(nodeId, file);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -964,14 +936,13 @@ export class TerminalFS {
 			undoData: { type: 'delete_node', nodeId }
 		});
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsFile>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([nodeId], [parentId], 'create_file');
+		const persistResult = await this.enqueue(
+			[nodeId],
+			[parentId],
+			'create_file',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(file);
 	}
 
@@ -980,16 +951,14 @@ export class TerminalFS {
 		data: ArrayBuffer,
 		opts: { contentType?: string | null } = {}
 	): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.replaceBlobFileBody(fileId, data, opts));
 		const node = this.nodes.get(fileId);
 		if (!node) return fail('not_found', `Node "${fileId}" not found`);
 		if (node.kind !== 'file') return fail('not_found', `Node "${fileId}" is not a file`);
 
 		const previousBodyRef = node.bodyRef;
 		const bodyId: BodyId = `body_${generateUniqueId()}`;
-
-		// Write the new immutable body before the manifest points at it.
-		const writeResult = await this.bodies.write(bodyId, data);
-		if (!writeResult.ok) return writeResult as FsResult<FsFile>;
 
 		const preservedContentType =
 			previousBodyRef?.kind === 'indexeddb-blob' ? previousBodyRef.contentType : undefined;
@@ -1005,22 +974,24 @@ export class TerminalFS {
 			bodyRef,
 			updatedAt: Date.now()
 		};
-		const snapshot = this.snapshotState();
+		this.beginBatch();
+		this.pendingBodies.push({ bodyId, data });
 		this.nodes.set(fileId, updated);
 
 		const shouldCollectGarbage = previousBodyRef?.kind === 'indexeddb-blob';
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsFile>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([fileId], [node.parentId], 'write');
+		const persistResult = await this.enqueue(
+			[fileId],
+			[node.parentId],
+			'write',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(updated);
 	}
 
 	async writeText(fileId: NodeId, text: string): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.writeText(fileId, text));
 		const node = this.nodes.get(fileId);
 		if (!node) return fail('not_found', `Node "${fileId}" not found`);
 		if (node.kind !== 'file') return fail('not_found', `Node "${fileId}" is not a file`);
@@ -1031,22 +1002,23 @@ export class TerminalFS {
 			bodyRef: { kind: 'inline-text', text },
 			updatedAt: Date.now()
 		};
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.set(fileId, updated);
 
 		// No undo for writes — text editors handle their own undo
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsFile>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([fileId], [node.parentId], 'write');
+		const persistResult = await this.enqueue(
+			[fileId],
+			[node.parentId],
+			'write',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(updated);
 	}
 
 	async rename(nodeId: NodeId, newName: string): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.rename(nodeId, newName));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1054,22 +1026,16 @@ export class TerminalFS {
 			return fail('protected_node', `Cannot rename protected node "${node.name}"`);
 		}
 
-		// Check sibling conflicts if the node has a parent
-		if (node.parentId) {
-			const siblingsExcludingSelf = this.siblings(node.parentId).filter(
-				(s) => s.name !== node.name
+		if (node.parentId && this.nameTaken(node.parentId, newName, node.name)) {
+			return fail(
+				'duplicate_name',
+				`A node named "${newName}" already exists in the parent folder`
 			);
-			if (hasSiblingConflict(newName, siblingsExcludingSelf)) {
-				return fail(
-					'duplicate_name',
-					`A node named "${newName}" already exists in the parent folder`
-				);
-			}
 		}
 
 		const previousName = node.name;
 		const updated: FsNode = { ...node, name: newName, updatedAt: Date.now() };
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.set(nodeId, updated);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1078,18 +1044,19 @@ export class TerminalFS {
 			undoData: { type: 'rename_back', nodeId, previousName }
 		});
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsNode>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([nodeId], node.parentId ? [node.parentId] : [], 'rename');
+		const persistResult = await this.enqueue(
+			[nodeId],
+			node.parentId ? [node.parentId] : [],
+			'rename',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(updated);
 	}
 
 	async move(nodeId: NodeId, targetFolderId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.move(nodeId, targetFolderId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1109,7 +1076,7 @@ export class TerminalFS {
 		}
 
 		// Name conflict in target
-		if (hasSiblingConflict(node.name, this.siblings(targetFolderId))) {
+		if (this.exists(targetFolderId, node.name)) {
 			return fail(
 				'duplicate_name',
 				`A node named "${node.name}" already exists in the target folder`
@@ -1126,7 +1093,7 @@ export class TerminalFS {
 			parentId: targetFolderId,
 			updatedAt: Date.now()
 		} as FsNode;
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.set(nodeId, updated);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1135,39 +1102,51 @@ export class TerminalFS {
 			undoData: { type: 'move_back', nodeId, previousParentId }
 		});
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsNode>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([nodeId], [previousParentId, targetFolderId], 'move');
+		const persistResult = await this.enqueue(
+			[nodeId],
+			[previousParentId, targetFolderId],
+			'move',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(updated);
 	}
 
 	async duplicate(nodeId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.duplicate(nodeId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
 		const parentId = node.parentId;
 		if (!parentId) return fail('protected_node', 'Cannot duplicate the root node');
 
-		const siblings = this.siblings(parentId);
-		const copyName = generateCopyName(node.name, siblings);
 		const now = Date.now();
-
-		const newNodes = deepDuplicate(nodeId, parentId, this.nodes, this.volume.id, now);
-		if (newNodes.length === 0) {
-			return fail('not_found', 'Failed to duplicate node');
+		const topNode = {
+			...node,
+			id: generateUniqueId(),
+			name: this.availableName(parentId, node.name + ' copy'),
+			createdAt: now,
+			updatedAt: now
+		};
+		const newNodes: FsNode[] = [topNode];
+		if (node.kind === 'folder') {
+			const folderIds = new Map([[node.id, topNode.id]]);
+			for (const child of this.descendants(node.id)) {
+				const parentId = child.parentId && folderIds.get(child.parentId);
+				if (!parentId) return fail('corrupt_disk', 'Missing parent while duplicating folder');
+				const id = generateUniqueId();
+				if (child.kind === 'folder') folderIds.set(child.id, id);
+				newNodes.push({
+					...child,
+					id,
+					parentId,
+					createdAt: now,
+					updatedAt: now
+				});
+			}
 		}
 
-		// Set the top-level copy's name
-		const topNode = newNodes[0];
-		(topNode as FsNode & { name: string }).name = copyName;
-
-		// Add all new nodes to the map
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		const newIds: NodeId[] = [];
 		for (const n of newNodes) {
 			this.nodes.set(n.id, n);
@@ -1180,18 +1159,13 @@ export class TerminalFS {
 			undoData: { type: 'delete_nodes', nodeIds: newIds }
 		});
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsNode>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange(newIds, [parentId], 'duplicate');
+		const persistResult = await this.enqueue(newIds, [parentId], 'duplicate', shouldCollectGarbage);
+		if (!persistResult.ok) return persistResult;
 		return ok(topNode);
 	}
 
 	async trash(nodeId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.trash(nodeId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1213,7 +1187,7 @@ export class TerminalFS {
 			parentId: TRASH_ID,
 			updatedAt: Date.now()
 		} as FsNode;
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.set(nodeId, updated);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1222,27 +1196,21 @@ export class TerminalFS {
 			undoData: { type: 'move_back', nodeId, previousParentId }
 		});
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsNode>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([nodeId], [previousParentId, TRASH_ID], 'trash');
+		const persistResult = await this.enqueue(
+			[nodeId],
+			[previousParentId, TRASH_ID],
+			'trash',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(updated);
 	}
 
 	async emptyTrash(): Promise<FsResult<{ deletedCount: number }>> {
-		// Collect all descendants of Trash (but not Trash itself)
-		const trashChildren: NodeId[] = [];
-		for (const n of this.nodes.values()) {
-			if (n.parentId === TRASH_ID) {
-				trashChildren.push(...this.collectDescendants(n.id));
-			}
-		}
+		if (this.committing || this.replacing) return this.afterCommit(() => this.emptyTrash());
+		const trashChildren = Array.from(this.descendants(TRASH_ID), (node) => node.id);
 
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		for (const id of trashChildren) {
 			this.nodes.delete(id);
 		}
@@ -1252,15 +1220,14 @@ export class TerminalFS {
 			trashChildren.length > 0 || this.undoRecordRetainsBlobBodies(this.lastUndo);
 		this.lastUndo = null;
 
-		await this.flushPersist();
-		const persistResult = await this.persist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<{ deletedCount: number }>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange(trashChildren, [TRASH_ID], 'empty_trash');
+		const persistResult = await this.enqueue(
+			trashChildren,
+			[TRASH_ID],
+			'empty_trash',
+			shouldCollectGarbage,
+			true
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok({ deletedCount: trashChildren.length });
 	}
 
@@ -1269,6 +1236,8 @@ export class TerminalFS {
 		targetNodeId: NodeId,
 		name?: string
 	): Promise<FsResult<FsAlias>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.createAlias(parentId, targetNodeId, name));
 		const parent = this.nodes.get(parentId);
 		if (!parent) return fail('not_found', `Parent "${parentId}" not found`);
 		if (parent.kind !== 'folder') return fail('not_folder', `Parent "${parentId}" is not a folder`);
@@ -1278,7 +1247,7 @@ export class TerminalFS {
 
 		const aliasName = name ?? target.name;
 
-		if (hasSiblingConflict(aliasName, this.siblings(parentId))) {
+		if (this.exists(parentId, aliasName)) {
 			return fail('duplicate_name', `A node named "${aliasName}" already exists in this folder`);
 		}
 
@@ -1307,7 +1276,7 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.set(aliasId, alias);
 
 		const shouldCollectGarbage = this.setLastUndo({
@@ -1316,18 +1285,19 @@ export class TerminalFS {
 			undoData: { type: 'delete_node', nodeId: aliasId }
 		});
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsAlias>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange([aliasId], [parentId], 'create_alias');
+		const persistResult = await this.enqueue(
+			[aliasId],
+			[parentId],
+			'create_alias',
+			shouldCollectGarbage
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(alias);
 	}
 
 	async resolveAlias(aliasId: NodeId): Promise<FsResult<FsNode>> {
+		if (this.committing || this.replacing)
+			return this.afterCommit(() => this.resolveAlias(aliasId));
 		const node = this.nodes.get(aliasId);
 		if (!node) return fail('not_found', `Node "${aliasId}" not found`);
 		if (node.kind !== 'alias') return fail('not_found', `Node "${aliasId}" is not an alias`);
@@ -1339,14 +1309,10 @@ export class TerminalFS {
 				return ok(result.node);
 			case 'repaired': {
 				// Apply the repair — update the alias in the node map
-				const snapshot = this.snapshotState();
+				this.beginBatch();
 				this.nodes.set(aliasId, result.alias);
-				const persistResult = await this.debouncedPersist();
-				if (!persistResult.ok) {
-					this.restoreState(snapshot);
-					return persistResult as FsResult<FsNode>;
-				}
-				this.notifyChange([aliasId], [], 'repair_alias');
+				const persistResult = await this.enqueue([aliasId], [], 'repair_alias');
+				if (!persistResult.ok) return persistResult;
 				return ok(result.node);
 			}
 			case 'broken':
@@ -1355,25 +1321,19 @@ export class TerminalFS {
 	}
 
 	async undoLast(): Promise<FsResult<string>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.undoLast());
 		const undo = this.lastUndo;
 		if (!undo) return fail('not_found', 'Nothing to undo');
 
 		const { undoData, label } = undo;
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		const affectedNodeIds: NodeId[] = [];
 		const affectedFolderIds: NodeId[] = [];
 
 		switch (undoData.type) {
-			case 'delete_node': {
-				const node = this.nodes.get(undoData.nodeId);
-				if (node?.parentId) affectedFolderIds.push(node.parentId);
-				affectedNodeIds.push(undoData.nodeId);
-				this.nodes.delete(undoData.nodeId);
-				break;
-			}
-
+			case 'delete_node':
 			case 'delete_nodes':
-				for (const id of undoData.nodeIds) {
+				for (const id of undoData.type === 'delete_node' ? [undoData.nodeId] : undoData.nodeIds) {
 					const node = this.nodes.get(id);
 					if (node?.parentId) affectedFolderIds.push(node.parentId);
 					affectedNodeIds.push(id);
@@ -1424,14 +1384,8 @@ export class TerminalFS {
 		// One-level undo: clear after executing
 		this.lastUndo = null;
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<string>;
-		}
-		await this.collectGarbageAfterCommit(true);
-
-		this.notifyChange(affectedNodeIds, affectedFolderIds, 'undo');
+		const persistResult = await this.enqueue(affectedNodeIds, affectedFolderIds, 'undo', true);
+		if (!persistResult.ok) return persistResult;
 		return ok(label);
 	}
 
@@ -1447,6 +1401,7 @@ export class TerminalFS {
 	// re-validates against the catalog (getAppDef) or the node graph and fails
 	// gracefully on an unknown id. That is the disk→catalog boundary in action.
 	async installApp(appId: PersistedAppId): Promise<FsResult<FsFile>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.installApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1474,12 +1429,12 @@ export class TerminalFS {
 			createdAt: now,
 			updatedAt: now
 		};
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.set(fileId, file);
 
 		// Create desktop alias if configured
 		if (appDef.desktopAliasByDefault) {
-			if (!hasSiblingConflict(appDef.fileName, this.siblings(DESKTOP_ID))) {
+			if (!this.exists(DESKTOP_ID, appDef.fileName)) {
 				const aliasId = generateUniqueId();
 				const alias: FsAlias = {
 					id: aliasId,
@@ -1501,18 +1456,18 @@ export class TerminalFS {
 			}
 		}
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<FsFile>;
-		}
-
-		this.notifyChange([fileId], [APPLICATIONS_ID, DESKTOP_ID], 'install_app');
+		const persistResult = await this.enqueue(
+			[fileId],
+			[APPLICATIONS_ID, DESKTOP_ID],
+			'install_app'
+		);
+		if (!persistResult.ok) return persistResult;
 
 		return ok(file);
 	}
 
 	async uninstallApp(appId: PersistedAppId): Promise<FsResult<{ removedFiles: number }>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.uninstallApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1530,7 +1485,7 @@ export class TerminalFS {
 		}
 
 		// Remove the app file
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.nodes.delete(appFile.id);
 
 		// Remove desktop aliases that point to this app file
@@ -1545,20 +1500,15 @@ export class TerminalFS {
 		}
 
 		// Clear undo since uninstall involves multiple nodes.
-		const shouldCollectGarbage = this.clearLastUndo() || this.nodeReferencesBlobBody(appFile);
+		const shouldCollectGarbage = this.setLastUndo(null) || this.nodeReferencesBlobBody(appFile);
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<{ removedFiles: number }>;
-		}
-		await this.collectGarbageAfterCommit(shouldCollectGarbage);
-
-		this.notifyChange(
+		const persistResult = await this.enqueue(
 			[appFile.id, ...removedAliasIds],
 			[APPLICATIONS_ID, DESKTOP_ID],
-			'uninstall_app'
+			'uninstall_app',
+			shouldCollectGarbage
 		);
+		if (!persistResult.ok) return persistResult;
 
 		return ok({ removedFiles: 1 + removedAliasIds.length });
 	}
@@ -1594,6 +1544,7 @@ export class TerminalFS {
 	}
 
 	async buyApp(appId: PersistedAppId): Promise<FsResult<void>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.buyApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1602,20 +1553,16 @@ export class TerminalFS {
 		}
 
 		const owned = this.volume.ownedApps ?? [];
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.volume = { ...this.volume, ownedApps: [...owned, appId] };
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult;
-		}
-
-		this.notifyChange([], [], 'buy_app');
+		const persistResult = await this.enqueue([], [], 'buy_app');
+		if (!persistResult.ok) return persistResult;
 		return ok(undefined);
 	}
 
 	async returnApp(appId: PersistedAppId): Promise<FsResult<void>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.returnApp(appId));
 		const appDef = getAppDef(appId);
 		if (!appDef) return fail('missing_app', `App "${appId}" not found in AppLibrary`);
 
@@ -1630,22 +1577,20 @@ export class TerminalFS {
 		}
 
 		const owned = this.volume.ownedApps ?? [];
-		const snapshot = this.snapshotState();
+		this.beginBatch();
 		this.volume = { ...this.volume, ownedApps: owned.filter((id) => id !== appId) };
 
-		const persistResult = await this.debouncedPersist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult;
-		}
-
-		this.notifyChange([], [], 'return_app');
+		const persistResult = await this.enqueue([], [], 'return_app');
+		if (!persistResult.ok) return persistResult;
 		return ok(undefined);
 	}
 
 	// --- Body storage ---
 
 	async collectGarbage(): Promise<FsResult<BodyGcReport>> {
+		return exclusive(() => this.scanGarbage());
+	}
+	private async scanGarbage(): Promise<FsResult<BodyGcReport>> {
 		let storedBodyIds: BodyId[];
 		try {
 			storedBodyIds = await this.bodies.listBodyIds();
@@ -1661,18 +1606,15 @@ export class TerminalFS {
 		}
 
 		const stored = new Set(storedBodyIds);
-		const reachableStored = new Set<BodyId>();
-		for (const bodyId of stored) {
-			if (reachable.has(bodyId)) {
-				reachableStored.add(bodyId);
-			}
-		}
-
+		let reachableStored = 0;
 		const failedBodyIds: BodyId[] = [];
 		let deleted = 0;
 
 		for (const bodyId of stored) {
-			if (reachable.has(bodyId)) continue;
+			if (reachable.has(bodyId)) {
+				reachableStored++;
+				continue;
+			}
 
 			try {
 				await this.bodies.delete(bodyId);
@@ -1684,8 +1626,8 @@ export class TerminalFS {
 
 		return ok({
 			stored: stored.size,
-			reachable: reachableStored.size,
-			unreachable: stored.size - reachableStored.size,
+			reachable: reachableStored,
+			unreachable: stored.size - reachableStored,
 			deleted,
 			failed: failedBodyIds.length,
 			failedBodyIds
@@ -1693,6 +1635,8 @@ export class TerminalFS {
 	}
 
 	async readBody(bodyId: BodyId): Promise<FsResult<ArrayBuffer>> {
+		const pending = this.pendingBodies.find((entry) => entry.bodyId === bodyId);
+		if (pending) return ok(pending.data.slice(0));
 		const data = await this.bodies.read(bodyId);
 		if (!data) return fail('not_found', `Body "${bodyId}" not found`);
 		return ok(data);
@@ -1725,62 +1669,92 @@ export class TerminalFS {
 	// --- Backup / Restore ---
 
 	async exportBackup(preferences?: BackupPreferences): Promise<FsResult<BackupFileV3>> {
-		const validation = validateDiskForExport(this.volume, this.nodes);
-		if (!validation.ok) return validation as FsResult<BackupFileV3>;
+		await this.flushPersist();
+		const result = await this.checkedWrite<BackupFileV3>(async () => {
+			if (this.committing || this.batchSnapshot || this.replacing)
+				return fail('disk_busy', 'Terminal HD is changing. Retry the backup.');
+			// Hold off garbage collection while reading immutable bodies. Edits
+			// admitted during encoding belong to the next snapshot.
+			const { volume, nodes } = this.snapshotState();
+			const validation = validateDiskForExport(volume, nodes);
+			if (!validation.ok) return validation;
 
-		// Collect blob bytes from the body store, keyed by bodyId. Inline text
-		// rides inside the node, so only indexeddb-blob refs need exporting.
-		const bodies: Record<string, string> = {};
-		for (const node of this.nodes.values()) {
-			if (node.flags?.hidden) continue;
-			if (node.kind !== 'file' || node.bodyRef?.kind !== 'indexeddb-blob') continue;
+			// Collect blob bytes from the body store, keyed by bodyId. Inline text
+			// rides inside the node, so only indexeddb-blob refs need exporting.
+			const bodies: Record<string, string> = Object.create(null);
+			let encode: ((data: ArrayBuffer) => string) | undefined;
+			for (const node of nodes.values()) {
+				if (node.flags?.hidden) continue;
+				if (node.kind !== 'file' || node.bodyRef?.kind !== 'indexeddb-blob') continue;
 
-			const { bodyId } = node.bodyRef;
-			const data = await this.bodies.read(bodyId);
-			if (!data) {
-				return fail('not_found', `Body "${bodyId}" for "${node.name}" not found`);
+				const { bodyId } = node.bodyRef;
+				if (Object.hasOwn(bodies, bodyId)) continue;
+				const data = await this.bodies.read(bodyId);
+				if (!data) {
+					return fail('not_found', `Body "${bodyId}" for "${node.name}" not found`);
+				}
+				encode ??= await backupEncoder();
+				bodies[bodyId] = encode(data);
 			}
-			bodies[bodyId] = arrayBufferToBase64(data);
-		}
 
-		const backup = buildBackup(this.volume, this.nodes, preferences, bodies);
-		return ok(backup);
+			const backup = buildBackup(volume, nodes, preferences, bodies);
+			return ok(backup);
+		});
+		if (!result.ok && result.error.code === 'disk_busy') await this.refreshAfterConflict(true);
+		return result;
 	}
 
 	async validateBackup(data: unknown): Promise<FsResult<BackupRestoreResult>> {
-		const validated = validateBackup(data);
-		if (!validated.ok) return validated as FsResult<BackupRestoreResult>;
+		const validated = await preflightBackup(data);
+		if (!validated.ok) return validated;
 
 		const preview = previewBackup(validated.value);
 		return ok(preview);
 	}
 
 	async restoreBackup(data: unknown): Promise<FsResult<BackupRestoreResult>> {
-		const validated = validateBackup(data);
-		if (!validated.ok) return validated as FsResult<BackupRestoreResult>;
+		if (this.replacing) return fail('disk_busy', 'Terminal HD is being replaced');
+		this.replacing = true;
+		const generation = this.diskGeneration;
+		try {
+			const validated = await preflightBackup(data);
+			if (!validated.ok) return validated;
 
-		const backup = validated.value;
+			const backup = validated.value;
 
-		// Fail loud BEFORE mutating any state: a v3 backup must carry the bytes
-		// for every blob its nodes reference, or restore would leave dangling
-		// pointers.
-		if (backup.version === 3) {
-			for (const node of backup.nodes) {
-				if (node.kind !== 'file' || node.bodyRef?.kind !== 'indexeddb-blob') continue;
-				const { bodyId } = node.bodyRef;
-				if (!(bodyId in backup.bodies)) {
-					return fail(
-						'invalid_backup',
-						`Backup references missing body "${bodyId}" for "${node.name}"`
-					);
-				}
+			const preview = previewBackup(backup);
+
+			await this.flushPersist();
+			if (generation !== this.diskGeneration)
+				return fail('disk_busy', 'Terminal HD changed during replacement');
+			if (this.batchSnapshot || this.committing) return fail('disk_busy', 'Terminal HD is busy');
+			const restore = this.checkedWrite<BackupRestoreResult>(() =>
+				this.replaceDisk(backup, preview)
+			);
+			this.committing = restore.then(() => {
+				this.committing = null;
+			});
+			const result = await restore;
+			if (!result.ok && result.error.code === 'disk_busy') await this.refreshAfterConflict();
+			if (result.ok) {
+				const ids = Array.from(this.nodes.keys());
+				this.notifyChange({
+					changedNodeIds: ids,
+					changedFolderIds: ids,
+					operation: 'restore',
+					remote: false
+				});
 			}
+			return result;
+		} finally {
+			this.replacing = false;
 		}
+	}
 
-		const preview = previewBackup(backup);
-
-		await this.flushPersist();
-
+	private async replaceDisk(
+		backup: BackupFile,
+		preview: BackupRestoreResult
+	): Promise<FsResult<BackupRestoreResult>> {
 		const nextNodes = new Map<NodeId, FsNode>();
 		for (const node of backup.nodes) {
 			nextNodes.set(node.id, node as FsNode);
@@ -1792,12 +1766,13 @@ export class TerminalFS {
 				? { ...this.volume, ownedApps: backup.disk.ownedApps ?? [] }
 				: this.volume;
 
+		const oldScope = this.localScope;
 		const oldVolume = this.volume;
 		const oldNodes = Array.from(this.nodes.values());
 		const rollbackManifest = async (
 			restoreError: unknown
 		): Promise<FsResult<BackupRestoreResult>> => {
-			const rollback = await this.manifest.save(oldVolume, oldNodes);
+			const rollback = await this.save(oldVolume, oldNodes, oldScope);
 			if (!rollback.ok) {
 				return fail(
 					'corrupt_disk',
@@ -1827,8 +1802,12 @@ export class TerminalFS {
 		// its writes and leaves active bodies unchanged on normal failure, so this
 		// ordering lets restore roll the manifest back without snapshotting old
 		// blob bytes in memory.
-		const manifestResult = await this.manifest.save(nextVolume, Array.from(nextNodes.values()));
-		if (!manifestResult.ok) return manifestResult as FsResult<BackupRestoreResult>;
+		const manifestResult = await this.save(
+			nextVolume,
+			Array.from(nextNodes.values()),
+			generateUniqueId()
+		);
+		if (!manifestResult.ok) return manifestResult;
 
 		try {
 			const bodyResult = await this.bodies.replaceAll(backupBodyEntries(backup));
@@ -1843,12 +1822,6 @@ export class TerminalFS {
 		this.lastUndo = null;
 		this.volume = nextVolume;
 		this.nodes = nextNodes;
-		await this.collectGarbageAfterCommit(true);
-
-		// Notify watchers
-		const allNodeIds = Array.from(this.nodes.keys());
-		this.notifyChange(allNodeIds, allNodeIds, 'restore');
-
 		const result: BackupRestoreResult = {
 			...preview,
 			preferences: backup.version !== 1 ? backup.preferences : undefined
@@ -1859,37 +1832,31 @@ export class TerminalFS {
 	// --- Reinstall ---
 
 	async reinstallOS(): Promise<FsResult<void>> {
-		await this.flushPersist();
-		const snapshot = this.snapshotState();
-		this.nodes.clear();
+		if (this.replacing) return fail('disk_busy', 'Terminal HD is being replaced');
+		this.replacing = true;
+		const generation = this.diskGeneration;
+		try {
+			await this.flushPersist();
+			if (generation !== this.diskGeneration)
+				return fail('disk_busy', 'Terminal HD changed during replacement');
+			this.beginBatch();
+			const fresh = TerminalFS.createCleanDisk(this.manifest, this.bodies);
+			this.nodes = fresh.nodes;
+			this.volume = fresh.volume;
 
-		// Rebuild factory defaults by creating a fresh disk and copying its state
-		const fresh = TerminalFS.createCleanDisk(this.manifest, this.bodies);
-		const freshNodes = fresh.getAllNodes();
-		for (const [id, node] of freshNodes) {
-			this.nodes.set(id, node);
+			// Clear undo before the manifest commit. Blob bodies from the previous
+			// disk are reclaimed only after this save succeeds.
+			this.lastUndo = null;
+
+			const ids = Array.from(this.nodes.keys());
+			return await this.enqueue(ids, ids, 'reinstall', true, true);
+		} finally {
+			this.replacing = false;
 		}
-		this.volume = fresh.getVolume();
-
-		// Clear undo before the manifest commit. Blob bodies from the previous
-		// disk are reclaimed only after this save succeeds.
-		this.lastUndo = null;
-
-		const persistResult = await this.persist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult;
-		}
-		await this.collectGarbageAfterCommit(true);
-
-		// Notify watchers
-		const allNodeIds = Array.from(this.nodes.keys());
-		this.notifyChange(allNodeIds, allNodeIds, 'reinstall');
-
-		return ok(undefined);
 	}
 
 	async deleteNode(nodeId: NodeId): Promise<FsResult<void>> {
+		if (this.committing || this.replacing) return this.afterCommit(() => this.deleteNode(nodeId));
 		const node = this.nodes.get(nodeId);
 		if (!node) return fail('not_found', `Node "${nodeId}" not found`);
 
@@ -1897,16 +1864,12 @@ export class TerminalFS {
 			return fail('protected_node', `Cannot delete protected node "${node.name}"`);
 		}
 
-		const toDelete = this.collectDescendants(nodeId);
+		const deletedNodes = node.kind === 'folder' ? [node, ...this.descendants(nodeId)] : [node];
+		const toDelete = deletedNodes.map((n) => n.id);
 		const parentId = node.parentId;
 
-		const snapshot = this.snapshotState();
-		const deletedNodes: FsNode[] = [];
-		for (const id of toDelete) {
-			const n = this.nodes.get(id);
-			if (n) deletedNodes.push(n);
-			this.nodes.delete(id);
-		}
+		this.beginBatch();
+		for (const id of toDelete) this.nodes.delete(id);
 
 		this.lastUndo = {
 			kind: 'trash',
@@ -1914,15 +1877,14 @@ export class TerminalFS {
 			undoData: { type: 'restore_nodes', nodes: deletedNodes }
 		};
 
-		await this.flushPersist();
-		const persistResult = await this.persist();
-		if (!persistResult.ok) {
-			this.restoreState(snapshot);
-			return persistResult as FsResult<void>;
-		}
-		await this.collectGarbageAfterCommit(true);
-
-		this.notifyChange(toDelete, parentId ? [parentId] : [], 'delete');
+		const persistResult = await this.enqueue(
+			toDelete,
+			parentId ? [parentId] : [],
+			'delete',
+			true,
+			true
+		);
+		if (!persistResult.ok) return persistResult;
 		return ok(undefined);
 	}
 
@@ -1948,24 +1910,25 @@ export class TerminalFS {
 	}
 
 	exists(parentId: NodeId, name: string): boolean {
-		return hasSiblingConflict(name, this.siblings(parentId));
+		return this.nameTaken(parentId, name);
+	}
+
+	private nameTaken(parentId: NodeId, name: string, excludeName?: string): boolean {
+		const normalized = normalizeNameForComparison(name);
+		for (const node of this.nodes.values()) {
+			if (
+				node.parentId === parentId &&
+				node.name !== excludeName &&
+				normalizeNameForComparison(node.name) === normalized
+			)
+				return true;
+		}
+		return false;
 	}
 
 	/** Flush pending writes, clean up BroadcastChannel and all watchers. */
 	destroy(): void {
-		if (this.persistTimer) {
-			clearTimeout(this.persistTimer);
-			this.persistTimer = null;
-			const resolvers = this.persistResolvers.splice(0);
-			this.persist()
-				.then((result) => {
-					for (const r of resolvers) r.resolve(result);
-				})
-				.catch(() => {
-					const err = fail<void>('corrupt_disk', 'Persist failed during destroy');
-					for (const r of resolvers) r.resolve(err);
-				});
-		}
+		void this.flushPersist();
 		if (this.broadcastChannel) {
 			this.broadcastChannel.onmessage = null;
 			this.broadcastChannel.close();

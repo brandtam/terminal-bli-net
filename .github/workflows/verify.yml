@@ -1,0 +1,88 @@
+name: Verify Terminal
+on:
+  workflow_call:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce-wasm:
+    # Match the release compiler host as well as the target and tool versions.
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          check-latest: true
+      - run: |
+          test "$(uname -m)" = arm64
+          rustup show active-toolchain
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          node scripts/build-wasm.js --rebuild
+
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          check-latest: true
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm changeset:check
+      - name: Verify production assets before installing Rust tools
+        run: |
+          pnpm build
+          for name in backup cga dialer; do
+            cmp "src/lib/generated/${name}_bg.wasm" .svelte-kit/output/client/_app/immutable/assets/${name}_bg.*.wasm
+          done
+      - run: |
+          rustup show active-toolchain
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked --workspace --target wasm32-unknown-unknown -- -D warnings
+          cargo test --locked --workspace
+      - run: |
+          pnpm check
+          pnpm lint
+          pnpm lint:bots
+          pnpm lint:backup
+          pnpm test:unit
+          node scripts/smoke-dev.mjs
+      - name: Install Chromium and its Ubuntu dependencies
+        run: |
+          # Playwright runs apt-get update via sudo. Unrelated third-party feeds
+          # on hosted runners can fail independently of the Ubuntu archives.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          config=/etc/apt/apt.conf.d/99-playwright-sources
+          trap 'sudo rm -f "$config"' EXIT
+          sudo tee "$config" >/dev/null <<'APT'
+          Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          APT
+          pnpm exec playwright install --with-deps chromium --only-shell
+      - run: pnpm test
+      - run: pnpm smoke:worker
+      - run: pnpm exec wrangler deploy --dry-run --config workers/reminder-agent/wrangler.jsonc
+      - run: pnpm bench:port
+      - name: Exercise independently generated Linux modules
+        run: |
+          pnpm wasm
+          git diff --stat -- src/lib/generated
+          pnpm build
+          pnpm exec vitest run src/lib/apps/dialer src/lib/terminalos/filesystem
+          node scripts/bench-cga.js
+          node scripts/bench-backup.js

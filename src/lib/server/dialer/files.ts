@@ -14,9 +14,10 @@
  * post cooldown.
  *
  * Upload write order is R2 object first, then D1 row; a crash between the two
- * leaves an orphan object the nightly sweep collects. Delete order is the
- * reverse (R2 first, then row) for the same reason.
+ * leaves an orphan object the nightly sweep collects. Deletion removes R2
+ * first so a failed object delete can be retried.
  */
+import { normalizeBody } from './text';
 import { epochSeconds } from './auth';
 import type { PublicBoard } from './boards';
 
@@ -44,11 +45,7 @@ export interface FileSummary {
 }
 
 export type UploadFailure =
-	| 'invalid-name'
-	| 'invalid-kind'
-	| 'invalid-body'
-	| 'duplicate-name'
-	| 'daily-limit';
+	'invalid-name' | 'invalid-kind' | 'invalid-body' | 'duplicate-name' | 'daily-limit';
 export type UploadResult = { ok: true; id: string } | { ok: false; reason: UploadFailure };
 
 export type DownloadFailure = 'no-file' | 'ratio';
@@ -85,7 +82,7 @@ export async function listFiles(db: D1Database, board: PublicBoard): Promise<Fil
  * route unflags on an OK verdict, soft-deletes on REJECT, and leaves the row
  * hidden when the seam is down (never fail open). Claims the day's upload
  * slot atomically; ratio credits are granted separately, only when the file
- * becomes visible (grantUploadCredits), so junk that never clears earns
+ * becomes visible (setFileVisible), so junk that never clears earns
  * nothing.
  */
 export async function uploadTextFile(
@@ -98,8 +95,9 @@ export async function uploadTextFile(
 	const name = canonicalFileName(input.name);
 	if (!name) return { ok: false, reason: 'invalid-name' };
 	if (input.kind !== 'txt' && input.kind !== 'md') return { ok: false, reason: 'invalid-kind' };
-	const body = cleanFileBody(input.body);
-	if (!body) return { ok: false, reason: 'invalid-body' };
+	const body = normalizeBody(input.body).trimEnd();
+	const size = new TextEncoder().encode(body).length;
+	if (!size || size > TEXT_MAX_BYTES) return { ok: false, reason: 'invalid-body' };
 
 	if (await nameTaken(db, board, name)) return { ok: false, reason: 'duplicate-name' };
 	if (!(await claimUploadSlot(db, uploader))) return { ok: false, reason: 'daily-limit' };
@@ -110,25 +108,14 @@ export async function uploadTextFile(
 			`INSERT INTO files (id, board, name, kind, size, uploader, body_text, r2_key, downloads, created_at, flagged)
 			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 1)`
 		)
-		.bind(
-			id,
-			board,
-			name,
-			input.kind,
-			new TextEncoder().encode(body).length,
-			uploader,
-			body,
-			epochSeconds(now)
-		)
+		.bind(id, board, name, input.kind, size, uploader, body, epochSeconds(now))
 		.run();
 	return { ok: true, id };
 }
 
 /**
  * Store a verified CGA PNG: object to R2 first, then the D1 row, hidden until
- * moderation clears it. Image pixels can't be cheaply judged by the text seam
- * — the dither constraint (16 colors, 64 KB) is the content bound — but the
- * filename still takes the same trip through the LLM as everything else.
+ * moderation clears it. Text review cannot clear image pixels.
  */
 export async function uploadImageFile(
 	db: D1Database,
@@ -215,9 +202,26 @@ export async function downloadFile(
 	};
 }
 
-/** Make a hidden upload visible (moderation cleared it). */
+/**
+ * D1 executes the batch as one transaction. Both statements see the same
+ * pending upload, so a retry after a lost response cannot pay twice.
+ */
 export async function setFileVisible(db: D1Database, fileId: string): Promise<void> {
-	await db.prepare('UPDATE files SET flagged = 0 WHERE id = ?1 AND canon = 0').bind(fileId).run();
+	const pending = 'id = ?1 AND canon = 0 AND flagged = 1 AND deleted_at IS NULL';
+	await db.batch([
+		db
+			.prepare(
+				`UPDATE callers SET ratio_credits = ratio_credits + ?2
+			WHERE handle = (SELECT uploader FROM files WHERE ${pending}) AND is_canon = 0`
+			)
+			.bind(fileId, UPLOAD_CREDITS),
+		db
+			.prepare(
+				`UPDATE files SET flagged = 0 WHERE ${pending}
+			AND EXISTS (SELECT 1 FROM callers WHERE handle = files.uploader AND is_canon = 0)`
+			)
+			.bind(fileId)
+	]);
 }
 
 /** Soft-delete an upload (moderation rejected it); the nightly sweep hard-deletes. */
@@ -225,14 +229,6 @@ export async function softDeleteFile(db: D1Database, fileId: string, now: Date):
 	await db
 		.prepare('UPDATE files SET deleted_at = ?2 WHERE id = ?1 AND canon = 0')
 		.bind(fileId, epochSeconds(now))
-		.run();
-}
-
-/** The upload reward, granted when (and only when) the file becomes visible. */
-export async function grantUploadCredits(db: D1Database, handle: string): Promise<void> {
-	await db
-		.prepare('UPDATE callers SET ratio_credits = ratio_credits + ?2 WHERE handle = ?1')
-		.bind(handle, UPLOAD_CREDITS)
 		.run();
 }
 
@@ -260,18 +256,6 @@ async function claimUploadSlot(db: D1Database, handle: string): Promise<boolean>
 export function canonicalFileName(raw: string): string | null {
 	const name = raw.trim().toUpperCase();
 	return FILE_NAME_RE.test(name) ? name : null;
-}
-
-/** File body text: same normalization as post bodies, bigger budget. */
-function cleanFileBody(raw: string): string {
-	const body = raw
-		.replace(/\r\n?/g, '\n')
-		.replace(/\t/g, ' ')
-		// eslint-disable-next-line no-control-regex
-		.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
-		.replace(/\s+$/, '');
-	if (body.length === 0 || new TextEncoder().encode(body).length > TEXT_MAX_BYTES) return '';
-	return body;
 }
 
 function toSummary(row: {
@@ -303,8 +287,7 @@ const CGA_PALETTE = new Set([
 ]);
 
 export type PngVerdict =
-	| { ok: true; width: number; height: number }
-	| { ok: false; reason: string };
+	{ ok: true; width: number; height: number } | { ok: false; reason: string };
 
 /**
  * Verify a client-dithered PNG without decoding pixel data: the upload must
@@ -331,6 +314,7 @@ export function verifyCgaPng(bytes: Uint8Array): PngVerdict {
 		if (length > bytes.length - dataStart - 4) return { ok: false, reason: 'truncated' };
 
 		if (type === 'IHDR') {
+			if (offset !== 8 || length !== 13) return { ok: false, reason: 'bad-header' };
 			const width = view.getUint32(dataStart);
 			const height = view.getUint32(dataStart + 4);
 			const bitDepth = bytes[dataStart + 8];
@@ -342,7 +326,8 @@ export function verifyCgaPng(bytes: Uint8Array): PngVerdict {
 			}
 			dims = { width, height };
 		} else if (type === 'PLTE') {
-			if (length % 3 !== 0 || length / 3 > 16) return { ok: false, reason: 'bad-palette' };
+			if (!dims || paletteOk || sawIdat || !length || length % 3 !== 0 || length / 3 > 16)
+				return { ok: false, reason: 'bad-palette' };
 			for (let i = dataStart; i < dataStart + length; i += 3) {
 				const rgb = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
 				if (!CGA_PALETTE.has(rgb)) return { ok: false, reason: 'off-palette' };
@@ -354,13 +339,14 @@ export function verifyCgaPng(bytes: Uint8Array): PngVerdict {
 		} else if (type === 'IDAT') {
 			sawIdat = true;
 		} else if (type === 'IEND') {
-			break;
+			if (length !== 0 || dataStart + 4 !== bytes.length) return { ok: false, reason: 'bad-end' };
+			if (!dims) return { ok: false, reason: 'no-header' };
+			if (!paletteOk) return { ok: false, reason: 'no-palette' };
+			if (!sawIdat) return { ok: false, reason: 'no-image-data' };
+			return { ok: true, ...dims };
 		}
 		offset = dataStart + length + 4;
 	}
 
-	if (!dims) return { ok: false, reason: 'no-header' };
-	if (!paletteOk) return { ok: false, reason: 'no-palette' };
-	if (!sawIdat) return { ok: false, reason: 'no-image-data' };
-	return { ok: true, ...dims };
+	return { ok: false, reason: 'truncated' };
 }

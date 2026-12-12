@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { clampToViewport } from '$lib/components/clamp-to-viewport';
 	let {
 		visible = false,
 		x = 0,
@@ -20,25 +21,6 @@
 		ontrash?: () => void;
 		onclose?: () => void;
 	} = $props();
-
-	/** Clamp the menu inside the viewport after it's mounted or repositioned. */
-	function clampToViewport(el: HTMLElement, pos: { x: number; y: number }) {
-		function adjust(px: number, py: number) {
-			el.style.left = `${px}px`;
-			el.style.top = `${py}px`;
-			requestAnimationFrame(() => {
-				const rect = el.getBoundingClientRect();
-				if (rect.right > window.innerWidth) el.style.left = `${px - rect.width}px`;
-				if (rect.bottom > window.innerHeight) el.style.top = `${py - rect.height}px`;
-			});
-		}
-		adjust(pos.x, pos.y);
-		return {
-			update(newPos: { x: number; y: number }) {
-				adjust(newPos.x, newPos.y);
-			}
-		};
-	}
 </script>
 
 {#if visible}
@@ -56,16 +38,20 @@
 			class="desktop-context-item"
 			onclick={() => {
 				onopen?.();
-			}}>Open</button
+			}}
 		>
+			Open
+		</button>
 		{#if canAlias}
 			<div class="desktop-context-sep"></div>
 			<button
 				class="desktop-context-item"
 				onclick={() => {
 					onalias?.();
-				}}>Make Alias</button
+				}}
 			>
+				Make Alias
+			</button>
 		{/if}
 		{#if canTrash}
 			<div class="desktop-context-sep"></div>
@@ -73,8 +59,10 @@
 				class="desktop-context-item"
 				onclick={() => {
 					ontrash?.();
-				}}>Move to Trash</button
+				}}
 			>
+				Move to Trash
+			</button>
 		{/if}
 	</div>
 {/if}

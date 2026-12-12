@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { clampToViewport } from '$lib/components/clamp-to-viewport';
 	import { onDestroy } from 'svelte';
 	import {
 		ROOT_ID,
@@ -9,11 +10,11 @@
 		RECORDINGS_ID,
 		createFolderView
 	} from '$lib/terminalos';
-	import type { FsNode, FsFile, FsAlias } from '$lib/terminalos';
+	import type { FsNode, FsAlias } from '$lib/terminalos';
 	import { getAppContext } from '$lib/os/os-context';
 	import PixelIcon from '$lib/components/PixelIcon.svelte';
 	import { getAppIconKind, getAppIconSprite } from '$lib/terminalos/apps/app-install';
-	import { openFilesystemNode } from '$lib/os/filesystem-open';
+	import { openFilesystemNode, resolveFilesystemNode } from '$lib/os/filesystem-open';
 	import {
 		canDragFilesystemNode,
 		canDropFilesystemNode,
@@ -25,34 +26,19 @@
 	} from '$lib/os/filesystem-drag';
 	import { longPress, isTouchLikePointer, type PressPoint } from '$lib/os/touch';
 
-	// Zero-prop: os/fs come from the host context. The starting folder is an
-	// explicit static arg on the matched window (finder → ROOT_ID, trash → TRASH_ID)
-	// — no default and no per-id branch. ROOT_ID/TRASH_ID stay imported for the
-	// navigation comparisons below (e.g. inTrash), just not as a prop fallback.
 	const { os, fs, window: appWindow } = getAppContext();
-	const folderId = appWindow.args.folder;
-
-	let currentFolderId = $state(folderId);
+	const currentFolderId = appWindow.args.folder;
 	let selectedId = $state<string | null>(null);
 	let folderDropId = $state<string | null>(null);
 	let gridDropActive = $state(false);
 
-	let folderView = $state<ReturnType<typeof createFolderView> | null>(null);
-	let prevFolderView: ReturnType<typeof createFolderView> | null = null;
-
-	$effect(() => {
-		prevFolderView?.destroy();
-		const view = createFolderView(fs, currentFolderId);
-		prevFolderView = view;
-		folderView = view;
-	});
-
-	onDestroy(() => prevFolderView?.destroy());
-
-	const items = $derived(folderView?.items ?? []);
+	// Navigation replaces the window, so each instance watches exactly one folder.
+	const folderView = createFolderView(fs, currentFolderId);
+	onDestroy(folderView.destroy);
+	const items = $derived(folderView.items);
 
 	const pathSegments = $derived.by(() => {
-		folderView?.items;
+		items;
 		const segments: { id: string; name: string }[] = [];
 		let node = fs.peekNode(currentFolderId);
 		while (node) {
@@ -62,46 +48,15 @@
 		return segments;
 	});
 
-	function resolveNode(node: FsNode, seen: readonly string[] = []): FsNode | null {
-		if (node.kind !== 'alias') return node;
-		const alias = node as FsAlias;
-		if (seen.includes(alias.id)) return null;
-		const visited = [...seen, alias.id];
-		const target = fs.peekNode(alias.target.nodeId);
-		if (!target) return null;
-		if (target.kind === 'alias') return resolveNode(target, visited);
-		return target;
-	}
-
-	function iconKind(node: FsNode): string {
-		if (node.kind === 'alias') {
-			const target = resolveNode(node);
-			if (target) return iconKind(target);
-			return 'doc';
-		}
-		if (node.kind === 'folder') {
+	const lookupAlias = (alias: FsAlias) => fs.peekNode(alias.target.nodeId) ?? null;
+	function iconKind(node: FsNode | null): string {
+		if (node?.kind === 'folder') {
 			if (node.id === TRASH_ID) return 'trash';
 			if (node.id === SYSTEM_ID) return 'hd';
-			if (node.id === APPLICATIONS_ID) return 'folder';
-			if (node.id === DESKTOP_ID) return 'folder';
 			if (node.id === RECORDINGS_ID) return 'floppy';
 			return 'folder';
 		}
-		const file = node as FsFile;
-		if (file.appId) return getAppIconKind(file.appId);
-		return 'doc';
-	}
-
-	// App-supplied sprite (manifest iconSprite); wins over the kind in PixelIcon.
-	function iconSprite(node: FsNode): string[] | undefined {
-		if (node.kind === 'alias') {
-			const target = resolveNode(node);
-			return target ? iconSprite(target) : undefined;
-		}
-		if (node.kind === 'file' && (node as FsFile).appId) {
-			return getAppIconSprite((node as FsFile).appId!);
-		}
-		return undefined;
+		return node?.kind === 'file' && node.appId ? getAppIconKind(node.appId) : 'doc';
 	}
 
 	function iconAccent(node: FsNode): boolean {
@@ -139,7 +94,7 @@
 
 	function handleOpen(node: FsNode) {
 		openFilesystemNode(node, {
-			resolveAlias: (alias) => resolveNode(alias),
+			resolveAlias: lookupAlias,
 			openFolder: (folder) => {
 				os.openFolder(folder.id, { replaceWindowId: appWindow.id });
 				selectedId = null;
@@ -157,27 +112,6 @@
 	let contextMenuNode = $state<FsNode | null>(null);
 	let contextMenuX = $state(0);
 	let contextMenuY = $state(0);
-
-	// Position the menu at {x, y} and nudge it back inside the viewport if it
-	// would overflow. A Svelte action (not bind:this + a hand-rolled rAF) — same
-	// approach as DesktopContextMenu. Runs once the menu element is mounted.
-	function clampToViewport(el: HTMLElement, pos: { x: number; y: number }) {
-		function adjust(px: number, py: number) {
-			el.style.left = `${px}px`;
-			el.style.top = `${py}px`;
-			requestAnimationFrame(() => {
-				const rect = el.getBoundingClientRect();
-				if (rect.right > window.innerWidth) el.style.left = `${px - rect.width}px`;
-				if (rect.bottom > window.innerHeight) el.style.top = `${py - rect.height}px`;
-			});
-		}
-		adjust(pos.x, pos.y);
-		return {
-			update(newPos: { x: number; y: number }) {
-				adjust(newPos.x, newPos.y);
-			}
-		};
-	}
 
 	function handleContextMenu(e: MouseEvent, node: FsNode) {
 		e.preventDefault();
@@ -346,6 +280,7 @@
 		ondrop={handleGridDrop}
 	>
 		{#each items as node (node.id)}
+			{@const iconTarget = resolveFilesystemNode(node, lookupAlias)}
 			<button
 				type="button"
 				class="finder-item"
@@ -364,7 +299,13 @@
 				ondrop={(e) => handleFolderDrop(e, node)}
 			>
 				<div class="finder-item-icon" class:alias={node.kind === 'alias'}>
-					<PixelIcon kind={iconKind(node)} sprite={iconSprite(node)} accent={iconAccent(node)} />
+					<PixelIcon
+						kind={iconKind(iconTarget)}
+						sprite={iconTarget?.kind === 'file' && iconTarget.appId
+							? getAppIconSprite(iconTarget.appId)
+							: undefined}
+						accent={iconAccent(node)}
+					/>
 				</div>
 				<div class="finder-item-label">{node.name}</div>
 			</button>
@@ -390,22 +331,22 @@
 			}}
 		>
 			{#if inTrash}
-				<button type="button" class="context-menu-item" onclick={handleContextDelete}
-					>Delete Permanently</button
-				>
+				<button type="button" class="context-menu-item" onclick={handleContextDelete}>
+					Delete Permanently
+				</button>
 			{:else}
 				<button type="button" class="context-menu-item" onclick={handleContextOpen}>Open</button>
 				{#if contextMenuNode.kind === 'file'}
 					<div class="context-menu-sep"></div>
-					<button type="button" class="context-menu-item" onclick={handleContextMakeAlias}
-						>Make Alias</button
-					>
+					<button type="button" class="context-menu-item" onclick={handleContextMakeAlias}>
+						Make Alias
+					</button>
 				{/if}
 				{#if canTrash(contextMenuNode)}
 					<div class="context-menu-sep"></div>
-					<button type="button" class="context-menu-item" onclick={handleContextTrash}
-						>Move to Trash</button
-					>
+					<button type="button" class="context-menu-item" onclick={handleContextTrash}>
+						Move to Trash
+					</button>
 				{/if}
 			{/if}
 		</div>

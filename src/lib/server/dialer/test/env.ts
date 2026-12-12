@@ -1,6 +1,6 @@
-/// <reference types="@cloudflare/vitest-pool-workers/types" />
-import { env as rawEnv } from 'cloudflare:test';
-import type { D1Migration } from '@cloudflare/vitest-pool-workers';
+/// <reference types="@cloudflare/vitest-plugin/types" />
+import { env as rawEnv } from 'cloudflare:workers';
+import type { D1Migration } from '@cloudflare/vitest-plugin';
 import type { DialerBoardNode } from '../board-node';
 
 /**

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { dev } from '$app/environment';
+	import { dev } from '$app/env';
 	import { SHOWS } from '$lib/apps/vcr/vcr-data';
 	import { KINDS } from '$lib/dev/library/classify';
 	import { LANGUAGES } from '$lib/dev/library/ia-client';
@@ -191,8 +191,10 @@
 										<a
 											href={`https://archive.org/details/${encodeURIComponent(item.identifier)}`}
 											target="_blank"
-											rel="noopener">open ↗</a
+											rel="noopener"
 										>
+											open ↗
+										</a>
 									</div>
 								</div>
 
@@ -351,9 +353,9 @@
 							<li class="episode-item">
 								<span class="ep-year">{ep.year || '----'}</span>
 								<span class="ep-title" title={ep.title}>{ep.title}</span>
-								<button class="small danger" title="Remove" onclick={() => store.removeEpisode(i)}
-									>×</button
-								>
+								<button class="small danger" title="Remove" onclick={() => store.removeEpisode(i)}>
+									×
+								</button>
 							</li>
 						{:else}
 							<li class="episode-empty">No episodes yet. Click "+ Add" on a result.</li>
@@ -364,8 +366,10 @@
 						<button
 							class="small"
 							onclick={() => store.clearAll()}
-							disabled={store.episodes.length === 0}>Clear all</button
+							disabled={store.episodes.length === 0}
 						>
+							Clear all
+						</button>
 					</div>
 				</div>
 			</div>
@@ -390,8 +394,10 @@
 								<button
 									class="small danger"
 									title="Remove from vcr-data.ts"
-									onclick={() => store.removeShow(show.id, show.name)}>Remove</button
+									onclick={() => store.removeShow(show.id, show.name)}
 								>
+									Remove
+								</button>
 							</li>
 						{:else}
 							<li class="library-empty">No shows yet.</li>

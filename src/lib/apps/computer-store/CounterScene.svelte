@@ -123,8 +123,10 @@
 			font-size="10"
 			fill="#f9bd2b"
 			text-anchor="middle"
-			letter-spacing="1">CHECKOUT</text
+			letter-spacing="1"
 		>
+			CHECKOUT
+		</text>
 
 		<!-- NO RETURNS sign -->
 		<rect x="15" y="170" width="80" height="14" fill="#ffffff" stroke="#0a0a0a" stroke-width="1" />
@@ -134,8 +136,10 @@
 			font-family="'Press Start 2P', monospace"
 			font-size="7"
 			fill="#0a0a0a"
-			text-anchor="middle">NO RETURNS</text
+			text-anchor="middle"
 		>
+			NO RETURNS
+		</text>
 	</svg>
 </div>
 

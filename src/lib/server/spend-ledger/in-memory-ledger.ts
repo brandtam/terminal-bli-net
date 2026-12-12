@@ -13,7 +13,7 @@ export class InMemorySpendLedger implements SpendLedger {
 	private readonly core: LedgerCore;
 
 	constructor(opts: LedgerCoreOptions) {
-		this.core = new LedgerCore(opts);
+		this.core = new LedgerCore({ ...opts, expiryPolicy: 'commit' });
 	}
 
 	async reserve(req: ReserveRequest, now: Date) {

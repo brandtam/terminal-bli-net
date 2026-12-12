@@ -1,7 +1,7 @@
 import { env } from './env';
 import { describe, it, expect } from 'vitest';
 import { registerCaller } from '../auth';
-import { DAILY_MINUTES_BUDGET } from '../boards';
+import { BOARD_MAX_CALLERS, DAILY_MINUTES_BUDGET } from '../boards';
 
 const NOW = new Date('2026-07-12T12:00:00Z');
 
@@ -71,6 +71,24 @@ describe('DialerBoardNode', () => {
 		}
 		status = await stub.status();
 		expect(status.online).toEqual([]);
+	});
+
+	it('keeps the occupancy limit during concurrent upgrades', async () => {
+		const stub = boardStub('capacity-board');
+		const responses = await Promise.all(
+			Array.from({ length: BOARD_MAX_CALLERS + 2 }, (_, i) =>
+				stub.fetch(upgradeRequest('USER' + i))
+			)
+		);
+		try {
+			expect(responses.filter((r) => r.status === 101)).toHaveLength(BOARD_MAX_CALLERS);
+			expect(responses.filter((r) => r.status === 503)).toHaveLength(2);
+		} finally {
+			for (const response of responses) {
+				response.webSocket?.accept();
+				response.webSocket?.close();
+			}
+		}
 	});
 
 	it('announces the remaining time budget on join', async () => {

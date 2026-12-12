@@ -1,15 +1,10 @@
 <script lang="ts">
-	import type { TweaksState } from '$lib/types';
+	import './preferences.css';
 	import { getAppContext } from '$lib/os/os-context';
 	import { SYS7_PATTERNS } from './wallpaper-patterns';
 
-	// Zero-prop window component: reads tweaks off the live OS context and writes
-	// them back through os.setTweak. SYS7_PATTERNS is the static wallpaper list,
-	// imported directly rather than threaded in as a prop.
 	const { os } = getAppContext();
 	const tweaks = $derived(os.tweaks);
-	const onSetTweak = (key: keyof TweaksState, value: TweaksState[keyof TweaksState]) =>
-		os.setTweak(key, value);
 </script>
 
 <div class="window-content prefs-content">
@@ -21,7 +16,7 @@
 			{#each [{ value: 'teal', label: 'Teal', color: '#5e8585' }, { value: 'speckle', label: 'Speckle', color: '#c8bda6' }, { value: 'yellow', label: 'Yellow', color: '#f9bd2b' }, { value: 'pink', label: 'Pink', color: '#ee63b3' }, { value: 'navy', label: 'Navy', color: '#16243a' }] as opt (opt.value)}
 				<button
 					class="btn btn-with-chip {tweaks.wallpaper === opt.value ? 'selected' : ''}"
-					onclick={() => onSetTweak('wallpaper', opt.value)}
+					onclick={() => os.setTweak('wallpaper', opt.value)}
 				>
 					<span class="btn-chip" style:background={opt.color}></span>
 					{opt.label}
@@ -34,7 +29,7 @@
 				<button
 					class="pattern-thumb {tweaks.wallpaper === `sys7-${pat}` ? 'selected' : ''}"
 					style="background-image: url(/themes/system7/wallpapers/{pat}.png);"
-					onclick={() => onSetTweak('wallpaper', `sys7-${pat}`)}
+					onclick={() => os.setTweak('wallpaper', `sys7-${pat}`)}
 					title="Pattern {pat}"
 				></button>
 			{/each}
@@ -48,7 +43,7 @@
 				<button
 					class="btn btn-swatch {tweaks.accent === c ? 'selected' : ''}"
 					style:background={c}
-					onclick={() => onSetTweak('accent', c)}
+					onclick={() => os.setTweak('accent', c)}
 					title={c}
 				></button>
 			{/each}
@@ -61,37 +56,6 @@
 </div>
 
 <style>
-	.window-content {
-		padding: 14px;
-		font-family: var(--brand-font-body, 'VT323', monospace);
-		font-size: 18px;
-		line-height: 1.35;
-	}
-	.prefs-content {
-		font-family: var(--brand-font-body, 'VT323', monospace);
-		font-size: 18px;
-	}
-	.prefs-heading {
-		font-family: var(--brand-font-display, 'Press Start 2P', monospace);
-		font-size: 11px;
-		margin: 0 0 14px;
-		font-weight: normal;
-	}
-	.pref-row {
-		margin-bottom: 14px;
-		border-bottom: 1px solid var(--paper-soft);
-		padding-bottom: 12px;
-	}
-	.pref-label {
-		font-family: var(--brand-font-display, 'Press Start 2P', monospace);
-		font-size: 9px;
-		margin-bottom: 6px;
-	}
-	.pref-hint {
-		opacity: 0.6;
-		font-size: 14px;
-		margin-top: 4px;
-	}
 	.pref-sublabel {
 		font-family: var(--brand-font-body, 'VT323', monospace);
 		font-size: 15px;

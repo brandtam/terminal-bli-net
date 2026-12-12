@@ -1,16 +1,9 @@
-/**
- * Local progress in TerminalFS AppData (PRD persistence spec): the caller's
- * whole single-player state lives in `progress.json` under
- * /System/AppData/dialer, so it survives backup/restore with the disk and app
- * uninstall/reinstall. Corrupt JSON heals to fresh progress and the file is
- * rewritten. A human-readable PHONEBOOK.TXT is written alongside — a caller
- * browsing AppData in Finder finds an in-fiction artifact, not opaque state.
- *
- * Shared content (posts, files, scores, identity) lives in D1/R2, never here.
- */
+/** TerminalFS stores portable progress and a readable phonebook. Bearer
+ * credentials stay in device storage scoped to the current disk. */
+import { readDialerLogin, writeDialerLogin } from '$lib/persistence';
 import type { TerminalFS } from '$lib/terminalos';
 import type { Session } from './api';
-import { CANON_SYSTEMS } from './content';
+import { systemById } from './content';
 import { formatNumber } from './content/types';
 
 const PROGRESS_FILE = 'progress.json';
@@ -63,6 +56,21 @@ export function freshProgress(): DialerProgress {
 	return structuredClone(FRESH);
 }
 
+// Keep the existing in-memory progress API, but never serialize its bearer.
+// A successful restore replaces the disk even if its object identity survives.
+const sessions = new WeakMap<TerminalFS, Session | null>();
+function remember(fs: TerminalFS, session: Session | null) {
+	if (fs.localScope) writeDialerLogin(fs.localScope, session);
+	if (!sessions.has(fs)) {
+		const stop = fs.watch(({ operation }) => {
+			if (operation !== 'restore' && operation !== 'reinstall') return;
+			sessions.delete(fs);
+			stop();
+		});
+	}
+	sessions.set(fs, session);
+}
+
 export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	const file = await progressFileId(fs);
 	if (!file) return freshProgress();
@@ -70,18 +78,58 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	if (text === null) return freshProgress();
 
 	const parsed = parseProgress(text);
-	if (parsed) return parsed;
+	if (parsed) {
+		if (parsed.session) {
+			// Legacy bearers may have traveled in old backups. Keep only progress.
+			await fs.writeText(file, serializeProgress(parsed));
+		}
+		const session = sessions.has(fs)
+			? sessions.get(fs)
+			: fs.localScope
+				? parseSession(readDialerLogin(fs.localScope))
+				: null;
+		return { ...parsed, session: session ?? null };
+	}
 	// Corrupt file: heal it so the next load doesn't re-parse garbage.
 	const fresh = freshProgress();
-	await saveProgress(fs, fresh);
+	await saveProgress(fs, fresh).catch(() => undefined);
 	return fresh;
 }
 
+function serializeProgress(progress: DialerProgress): string {
+	return JSON.stringify({ ...progress, session: null }, null, '\t');
+}
+
+// A slow save must not reinstate a credential after a newer save or logout.
+const latestSave = new WeakMap<TerminalFS, symbol>();
+
 export async function saveProgress(fs: TerminalFS, progress: DialerProgress): Promise<void> {
+	const scope = fs.localScope;
+	const save = Symbol();
+	latestSave.set(fs, save);
+	if (!progress.session) remember(fs, null);
 	const folder = await fs.getAppDataFolder('dialer');
-	if (!folder.ok) return; // no disk, no memory — the session just won't stick
-	await writeFile(fs, folder.value, PROGRESS_FILE, JSON.stringify(progress, null, '\t'));
-	await writeFile(fs, folder.value, PHONEBOOK_FILE, renderPhonebook(progress));
+	if (!folder.ok) throw new Error(folder.error.message);
+	const listing = await fs.listFolder(folder.value);
+	if (!listing.ok) throw new Error(listing.error.message);
+	if (scope !== fs.localScope) throw new Error('Disk replaced');
+	// Start both changes in one TerminalFS batch. A login change alone
+	// need not touch either file.
+	const documents = [
+		[PROGRESS_FILE, serializeProgress(progress)],
+		[PHONEBOOK_FILE, renderPhonebook(progress)]
+	];
+	const writes = documents.map(async ([name, text]) => {
+		const file = listing.value.find((n) => n.kind === 'file' && n.name === name);
+		if (file && fs.readText(file.id) === text) return;
+		const result = file
+			? await fs.writeText(file.id, text)
+			: await fs.createFile(folder.value, name, { appId: 'dialer', text });
+		if (!result.ok) throw new Error(result.error.message);
+	});
+	await Promise.all(writes);
+	if (scope !== fs.localScope) throw new Error('Disk replaced');
+	if (progress.session && latestSave.get(fs) === save) remember(fs, progress.session);
 }
 
 /** Add a sighted number (idempotent) — a real dial verifies it later. */
@@ -108,33 +156,15 @@ export function verifySystem(progress: DialerProgress, systemId: string): Dialer
 }
 
 function systemNumber(systemId: string): string | null {
-	return CANON_SYSTEMS.find((s) => s.id === systemId)?.number ?? null;
-}
-
-async function writeFile(
-	fs: TerminalFS,
-	folder: string,
-	name: string,
-	text: string
-): Promise<void> {
-	const existing = await fileId(fs, name);
-	if (existing) {
-		await fs.writeText(existing, text);
-		return;
-	}
-	await fs.createFile(folder, name, { appId: 'dialer', text });
+	return systemById(systemId)?.number ?? null;
 }
 
 async function progressFileId(fs: TerminalFS): Promise<string | null> {
-	return fileId(fs, PROGRESS_FILE);
-}
-
-async function fileId(fs: TerminalFS, name: string): Promise<string | null> {
 	const folder = await fs.getAppDataFolder('dialer');
 	if (!folder.ok) return null;
 	const listing = await fs.listFolder(folder.value);
 	if (!listing.ok) return null;
-	const file = listing.value.find((n) => n.kind === 'file' && n.name === name);
+	const file = listing.value.find((n) => n.kind === 'file' && n.name === PROGRESS_FILE);
 	return file?.id ?? null;
 }
 
@@ -150,7 +180,7 @@ function renderPhonebook(progress: DialerProgress): string {
 		lines.push('  (none yet)');
 	} else {
 		for (const id of progress.verifiedSystems) {
-			const system = CANON_SYSTEMS.find((s) => s.id === id);
+			const system = systemById(id);
 			if (system) lines.push(`  ${formatNumber(system.number)}   ${system.name}`);
 		}
 	}

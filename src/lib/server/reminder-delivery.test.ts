@@ -81,3 +81,17 @@ describe('buildReminderCandidates', () => {
 		expect(candidates).toEqual([]);
 	});
 });
+
+it('keeps the first bot and local slot for each subscriber across interleaved timezones', () => {
+	const fan = subscribers[0];
+	const candidates = buildReminderCandidates(
+		{ ...catalog, bots: [...catalog.bots, { ...catalog.bots[0], name: 'Second' }] },
+		[fan, { ...fan, timezone: 'America/New_York' }, { ...fan, email: 'second@example.com' }],
+		new Date('2026-01-04T10:00:00Z'),
+		30
+	);
+	expect(candidates.map((c) => [c.email, c.characterName])).toEqual([
+		[fan.email, 'George Costanza'],
+		['second@example.com', 'George Costanza']
+	]);
+});

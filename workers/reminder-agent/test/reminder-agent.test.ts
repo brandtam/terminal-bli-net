@@ -1,4 +1,5 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
+import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { createEmailActionToken } from '../../../src/lib/server/email-composer';
 import type { PublicContentCatalog } from '../../../src/lib/server/content-catalog';
@@ -41,10 +42,11 @@ function readSubscriber(stub: Stub, email: string): Promise<SubscriberRow | unde
 
 // Backdate the confirmation timestamp so a follow-up subscribe() isn't swallowed
 // by the resend throttle — simulates an edit made well after the first one.
-function ageConfirmation(stub: Stub, email: string): Promise<unknown> {
+function ageConfirmation(stub: Stub, email: string, age = '-1 hour'): Promise<unknown> {
 	return runInDurableObject(stub, (_instance, state) =>
 		state.storage.sql.exec(
-			"UPDATE subscribers SET confirmation_sent_at = datetime('now', '-1 hour') WHERE email = ?",
+			"UPDATE subscribers SET confirmation_sent_at = datetime('now', ?) WHERE email = ?",
+			age,
 			email
 		)
 	);
@@ -109,6 +111,32 @@ describe('ReminderAgent subscription lifecycle', () => {
 
 		expect(await stub.confirmSubscription(confirmation_token)).toBe(true);
 		expect(await stub.confirmSubscription(confirmation_token)).toBe(false);
+	});
+
+	it('never revives an expired link when the same request is reissued', async () => {
+		const stub = agent('lifecycle-reissue');
+		const email = 'again@example.com';
+		await stub.subscribe(email, 'UTC', ['seinfeld']);
+		const old = (await readSubscriber(stub, email))!.confirmation_token;
+		await ageConfirmation(stub, email, '-7 days');
+		expect(await stub.confirmSubscription(old)).toBe(false);
+
+		await stub.subscribe(email, 'UTC', ['seinfeld']);
+		const fresh = (await readSubscriber(stub, email))!.confirmation_token;
+		expect(fresh).not.toBe(old);
+		expect(await stub.confirmSubscription(old)).toBe(false);
+		expect(await stub.confirmSubscription(fresh)).toBe(true);
+	});
+
+	it('honors a still-valid confirmation issued before nonce rotation', async () => {
+		const stub = agent('lifecycle-legacy');
+		const email = 'legacy@example.com';
+		await stub.subscribe(email, 'UTC', ['seinfeld']);
+		const legacy = await createEmailActionToken(`confirm:${email}:UTC:["seinfeld"]`, SECRET);
+		await runInDurableObject(stub, (_, state) => {
+			state.storage.sql.exec('UPDATE subscribers SET confirmation_token = ?', legacy);
+		});
+		expect(await stub.confirmSubscription(legacy)).toBe(true);
 	});
 
 	it('throttles repeat confirmation sends for the same address', async () => {
@@ -221,6 +249,81 @@ describe('ReminderAgent delivery', () => {
 			state.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM sent_reminders').one()
 		);
 		expect(sent.n).toBe(1);
+	});
+
+	it('removes only the unsubscribing address and its delivery history', async () => {
+		const stub = agent('delivery-unsubscribe');
+		await seedActiveSubscriber(stub, 'bye@example.com', 'UTC');
+		await seedActiveSubscriber(stub, 'stay@example.com', 'UTC');
+		await withStubbedCatalog(stub, (instance) =>
+			instance.deliverDueReminders(new Date('2026-01-04T10:00:00Z'))
+		);
+		const token = await createEmailActionToken('unsubscribe:bye@example.com', SECRET);
+		expect(await stub.unsubscribeBySignedAddress(`unsub+${token}@bli.net`)).toBe(true);
+		const rows = await runInDurableObject(stub, (_, state) =>
+			state.storage.sql.exec('SELECT email FROM sent_reminders').toArray()
+		);
+		expect(rows).toEqual([{ email: 'stay@example.com' }]);
+	});
+
+	it('expires pending signups and edits while retaining live settings and recent sends', async () => {
+		const stub = agent('delivery-retention');
+		const email = 'live@example.com';
+		await seedActiveSubscriber(stub, email, 'UTC');
+		await ageConfirmation(stub, email);
+		await stub.subscribe(email, 'America/New_York', ['mash']);
+		await ageConfirmation(stub, email, '-8 days');
+		await stub.subscribe('old@example.com', 'UTC', ['seinfeld']);
+		await ageConfirmation(stub, 'old@example.com', '-8 days');
+		await stub.subscribe('new@example.com', 'UTC', ['seinfeld']);
+		await runInDurableObject(stub, (_, state) => {
+			state.storage.sql.exec(`INSERT INTO sent_reminders VALUES
+				('orphan@example.com', 'old', 'mash', datetime('now', '-24 hours')),
+				('live@example.com', 'recent', 'seinfeld', datetime('now', '-23 hours'))`);
+		});
+		await withStubbedCatalog(stub, (instance) =>
+			instance.deliverDueReminders(new Date('2026-01-04T09:00:00Z'))
+		);
+		expect(await readSubscriber(stub, 'old@example.com')).toBeUndefined();
+		expect((await readSubscriber(stub, 'new@example.com'))?.status).toBe('pending');
+		expect(await readSubscriber(stub, email)).toMatchObject({
+			status: 'active',
+			timezone: 'UTC',
+			show_subscriptions: '["seinfeld"]',
+			confirmation_token: '',
+			confirmation_sent_at: null,
+			pending_timezone: null,
+			pending_shows: null
+		});
+		const rows = await runInDurableObject(stub, (_, state) =>
+			state.storage.sql.exec('SELECT slot_key FROM sent_reminders').toArray()
+		);
+		expect(rows).toEqual([{ slot_key: 'recent' }]);
+	});
+
+	it('ignores expired dedup records while draining a backlog in batches', async () => {
+		const stub = agent('delivery-backlog');
+		await seedActiveSubscriber(stub, 'fan@example.com', 'UTC');
+		const when = new Date('2026-01-04T10:00:00Z');
+		await withStubbedCatalog(stub, (instance) => instance.deliverDueReminders(when));
+		await runInDurableObject(stub, (_, state) => {
+			state.storage.sql.exec("UPDATE sent_reminders SET sent_at = datetime('now', '-2 days')");
+			state.storage.sql.exec(`
+				WITH RECURSIVE slots(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM slots WHERE n < 501)
+				INSERT INTO sent_reminders
+				SELECT 'old@example.com', n, 'mash', datetime('now', '-3 days') FROM slots
+			`);
+		});
+		const scan = () => withStubbedCatalog(stub, (instance) => instance.deliverDueReminders(when));
+		const count = () =>
+			runInDurableObject(
+				stub,
+				(_, state) => state.storage.sql.exec('SELECT COUNT(*) AS n FROM sent_reminders').one().n
+			);
+		expect(await scan()).toBe(1);
+		expect(await count()).toBe(2);
+		expect(await scan()).toBe(0);
+		expect(await count()).toBe(1);
 	});
 
 	it('does not send when no subscribed show airs in the target slot', async () => {

@@ -16,9 +16,8 @@ import type {
  *
  * Settling calls are different. `reconcile` and `release` only ever *record* or
  * *free* money that a reserve already authorized, so a failure there can't cause
- * overspend — the worst case is a worst-case hold that lingers until its TTL
- * auto-refunds it. Those failures are logged and swallowed so a flaky settle
- * never tears down a response the user is already reading.
+ * overspend — the worst case is charging the full reservation. We log failures and
+ * let the response finish.
  */
 export class FailClosedSpendLedger implements SpendLedger {
 	constructor(private readonly inner: SpendLedger) {}
@@ -40,7 +39,7 @@ export class FailClosedSpendLedger implements SpendLedger {
 		try {
 			await this.inner.reconcile(reservationId, actual, now);
 		} catch (err) {
-			console.error('[spend-ledger] reconcile failed; hold will self-expire', err);
+			console.error('[spend-ledger] reconcile failed; worst-case amount remains charged', err);
 		}
 	}
 
@@ -48,7 +47,7 @@ export class FailClosedSpendLedger implements SpendLedger {
 		try {
 			await this.inner.release(reservationId, now);
 		} catch (err) {
-			console.error('[spend-ledger] release failed; hold will self-expire', err);
+			console.error('[spend-ledger] release failed; worst-case amount remains charged', err);
 		}
 	}
 

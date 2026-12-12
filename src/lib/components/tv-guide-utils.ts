@@ -74,6 +74,7 @@ export function buildMergedCells(
 
 		const epInfo = getEpisodeInfo(channelSlot, groupMap);
 		let span = 1;
+		let isLive = slotIdx === currentSlotIdx;
 
 		// Merge consecutive slots with the same show+episode
 		while (i + span < slotOrder.length) {
@@ -85,14 +86,12 @@ export function buildMergedCells(
 				nextSlot.season === channelSlot.season &&
 				nextSlot.episode === channelSlot.episode
 			) {
+				isLive ||= nextSlotIdx === currentSlotIdx;
 				span++;
 			} else {
 				break;
 			}
 		}
-
-		// A cell is live if any of its slot indices equals the current slot
-		const isLive = slotOrder.slice(i, i + span).some((s) => s.slotIndex === currentSlotIdx);
 
 		cells.push({
 			startSlot: i,

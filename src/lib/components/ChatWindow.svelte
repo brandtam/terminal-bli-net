@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CatalogStatus from '$lib/components/CatalogStatus.svelte';
 	import { onMount } from 'svelte';
 	import type { ChatMessage, TextChunk } from '$lib/types';
 	import {
@@ -345,7 +346,9 @@
 	}
 </script>
 
-{#if group && castBots.length > 0}
+{#if os.catalogStatus !== 'ready'}
+	<CatalogStatus />
+{:else if group && castBots.length > 0}
 	<div class="chat-container">
 		<div class="chat-header">
 			<div class="chat-avatar">
@@ -434,9 +437,9 @@
 			}}
 		>
 			<input bind:value={input} placeholder={inputPlaceholder} disabled={busy || offAir} />
-			<button type="submit" disabled={busy || offAir}
-				>{offAir ? 'OFF AIR' : busy ? '...' : 'SEND'}</button
-			>
+			<button type="submit" disabled={busy || offAir}>
+				{offAir ? 'OFF AIR' : busy ? '...' : 'SEND'}
+			</button>
 		</form>
 	</div>
 {:else}

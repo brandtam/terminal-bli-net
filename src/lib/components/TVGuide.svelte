@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { GroupMeta, PublicBot, Channel, ChannelSlot } from '$lib/types';
-	import { getSlotIndex, getCurrentSlot, isShowOnAir } from '$lib/schedule';
+	import CatalogStatus from '$lib/components/CatalogStatus.svelte';
+	import type { GroupMeta, PublicBot, Channel } from '$lib/types';
+	import { getSlotIndex, getCurrentSlot } from '$lib/schedule';
 	import {
-		type TimeSlot,
 		type MergedCell,
 		getEpisodeInfo,
 		buildTimeSlots,
@@ -11,7 +11,6 @@
 		formatLiveClock
 	} from './tv-guide-utils';
 	import { getAppContext } from '$lib/os/os-context';
-	import { untrack } from 'svelte';
 
 	// Zero-prop window-host app (Slice 4). Everything the guide shows — the
 	// channel grid, the live clock, the marquee — derives off the live OS, so
@@ -30,16 +29,6 @@
 	// template reads below.
 	const activeChatGroupSlug = $derived(os.activeChatGroupSlug);
 
-	interface FeaturedShow {
-		channelSlug: string;
-		showSlug: string;
-		title: string;
-		year: string;
-		ch: number;
-		net: string;
-		isLive: boolean;
-	}
-
 	function getGroupBots(group: GroupMeta): PublicBot[] {
 		return os.bots.filter((b) => b.group === group.slug);
 	}
@@ -47,7 +36,7 @@
 	let scrollerEl = $state<HTMLDivElement | null>(null);
 	let fixedEl = $state<HTMLDivElement | null>(null);
 	let paused = $state(false);
-	let featured = $state<FeaturedShow | null>(null);
+	let selection = $state<{ channelSlug: string; slot?: number }>();
 
 	let slots = $derived(buildTimeSlots(os.slotNow, os.timezone));
 	let currentSlotIdx = $derived(getSlotIndex(os.slotNow, os.timezone));
@@ -78,32 +67,25 @@
 		);
 	});
 
-	$effect(() => {
-		if (schedule.length === 0) return;
-		if (untrack(() => featured)) return;
-		const firstLive = schedule.find((s) => s.cells.some((c) => c.isLive));
-		if (firstLive) {
-			const liveCell = firstLive.cells.find((c) => c.isLive);
-			if (liveCell) {
-				const epInfo = getEpisodeInfo(
-					{
-						showSlug: liveCell.showSlug,
-						season: liveCell.season,
-						episode: liveCell.episode
-					},
-					groupMap
-				);
-				featured = {
-					channelSlug: firstLive.channel.slug,
-					showSlug: liveCell.showSlug,
-					title: epInfo?.title ?? liveCell.title,
-					year: epInfo?.year ?? liveCell.year,
-					ch: firstLive.channel.number,
-					net: firstLive.channel.network,
-					isLive: true
-				};
-			}
-		}
+	// Channel selections follow the broadcast. Episode selections stay pinned
+	// to their absolute schedule slot as the grid rotates and cells merge.
+	const featured = $derived.by(() => {
+		const row = selection
+			? schedule.find((row) => row.channel.slug === selection?.channelSlug)
+			: schedule.find((row) => row.cells.some((cell) => cell.isLive));
+		if (!row) return;
+		const index = slots.findIndex((slot) => slot.slotIndex === selection?.slot);
+		const cell =
+			index < 0
+				? row.cells[0]
+				: row.cells.find((cell) => cell.startSlot <= index && index < cell.startSlot + cell.span);
+		if (!cell) return;
+		return {
+			cell,
+			channelSlug: row.channel.slug,
+			ch: row.channel.number,
+			net: row.channel.network
+		};
 	});
 
 	// Auto-scroll loop. The effect owns the rAF: it stops entirely while
@@ -145,301 +127,274 @@
 	});
 
 	function selectFeaturedFromChannel(channel: Channel) {
-		const slot = getCurrentSlot(channel, os.slotNow, os.timezone);
-		if (slot) {
-			const epInfo = getEpisodeInfo(slot, groupMap);
-			featured = {
-				channelSlug: channel.slug,
-				showSlug: slot.showSlug,
-				title: epInfo?.title ?? `S${slot.season}E${slot.episode}`,
-				year: epInfo?.year ?? '',
-				ch: channel.number,
-				net: channel.network,
-				isLive: true
-			};
-		} else {
-			// Find first non-null slot on this channel
-			const firstSlot = channel.schedule.find((s): s is ChannelSlot => s !== null);
-			if (firstSlot) {
-				const epInfo = getEpisodeInfo(firstSlot, groupMap);
-				featured = {
-					channelSlug: channel.slug,
-					showSlug: firstSlot.showSlug,
-					title: epInfo?.title ?? `S${firstSlot.season}E${firstSlot.episode}`,
-					year: epInfo?.year ?? '',
-					ch: channel.number,
-					net: channel.network,
-					isLive: false
-				};
-			}
-		}
+		selection = { channelSlug: channel.slug };
 	}
 
 	function selectFeaturedFromCell(channel: Channel, cell: MergedCell) {
-		featured = {
-			channelSlug: channel.slug,
-			showSlug: cell.showSlug,
-			title: cell.title,
-			year: cell.year,
-			ch: channel.number,
-			net: channel.network,
-			isLive: cell.isLive
-		};
+		selection = { channelSlug: channel.slug, slot: slots[cell.startSlot].slotIndex };
 	}
 
 	function handleCellDblClick(cell: MergedCell) {
-		if (!isShowOnAir(cell.showSlug, os.channels, os.slotNow, os.timezone)) return;
+		if (!cell.isLive) return;
 		const group = groupMap.get(cell.showSlug);
 		if (!group) return;
 		os.openChat(group);
 	}
 </script>
 
-<div class="tvguide">
-	{#snippet epCell(
-		channel: Channel,
-		cell: MergedCell,
-		chIdx: number,
-		isAlt: boolean,
-		colStart: number,
-		colSpan: number,
-		pinned: boolean
-	)}
-		{@const showGroup = groupMap.get(cell.showSlug)}
-		{@const isFeatured =
-			featured &&
-			featured.channelSlug === channel.slug &&
-			featured.showSlug === cell.showSlug &&
-			featured.title === cell.title}
-		<div
-			class="tvg-cell tvg-ep-cell"
-			class:now={cell.isLive && pinned}
-			class:live={cell.isLive}
-			class:featured={isFeatured}
-			class:alt={isAlt}
-			class:tvg-now-col={pinned}
-			style="grid-column: {colStart} / span {colSpan}; grid-row: {chIdx + 2};"
-			role="button"
-			tabindex="0"
-			aria-label="{showGroup?.name ?? cell.showSlug} - {cell.title}{cell.isLive
-				? ' (live)'
-				: ' (off air)'}"
-			onclick={() => selectFeaturedFromCell(channel, cell)}
-			ondblclick={() => handleCellDblClick(cell)}
-			onkeydown={(e) => {
-				if (e.key === 'Enter') {
-					e.preventDefault();
-					if (cell.isLive) handleCellDblClick(cell);
-					else selectFeaturedFromCell(channel, cell);
-				} else if (e.key === ' ') {
-					e.preventDefault();
-					selectFeaturedFromCell(channel, cell);
-				}
-			}}
-			title={cell.isLive ? 'Click to preview · double-click to chat' : 'Off air — click to preview'}
-		>
-			<div class="ep-show">
-				<span class="ep-show-name">{(showGroup?.name ?? cell.showSlug).toUpperCase()}</span>
-				{#if colSpan > 1}<span class="ep-runtime">{colSpan * 30}MIN</span>{/if}
-			</div>
-			<div class="ep-title">
-				"{cell.title}" {#if cell.year}<span class="ep-year">({cell.year})</span>{/if}
-			</div>
-		</div>
-	{/snippet}
-
-	<!-- Preview Pane -->
-	{#if featured}
-		{@const feat = featured}
-		{@const featuredGroup = groupMap.get(feat.showSlug)}
-		{@const featuredBots = featuredGroup ? getGroupBots(featuredGroup) : []}
-		{@const showOnAir = isShowOnAir(feat.showSlug, os.channels, os.slotNow, os.timezone)}
-		<div class="tvg-preview">
-			<div class="tvg-preview-bar">
-				<span class="tvg-preview-net">{feat.net} · CHANNEL {feat.ch}</span>
-				<span class="tvg-preview-time">
-					{#if feat.isLive}ON NOW{:else}UPCOMING{/if}
-				</span>
-			</div>
-			<div class="tvg-preview-main">
-				<div class="tvg-preview-text">
-					<div class="tvg-preview-titleline">
-						<span class="tvg-preview-title">"{feat.title}"</span>
-						{#if feat.year}<span class="tvg-preview-year">({feat.year})</span>{/if}
-					</div>
-					<div class="tvg-preview-showname">
-						{featuredGroup?.name ?? feat.showSlug}
-						{#if featuredGroup}<span class="tvg-preview-era"> · {featuredGroup.era}</span>{/if}
-					</div>
-					<div class="tvg-preview-dialogue">
-						<span class="tvg-preview-who">{featuredBots[0]?.name.toUpperCase() ?? '—'}:</span>
-						<span class="tvg-preview-line">"{featuredBots[0]?.greeting ?? '...'}"</span>
-					</div>
+{#if os.catalogStatus !== 'ready'}
+	<CatalogStatus />
+{:else}
+	<div class="tvguide">
+		{#snippet epCell(
+			channel: Channel,
+			cell: MergedCell,
+			chIdx: number,
+			isAlt: boolean,
+			colStart: number,
+			colSpan: number,
+			pinned: boolean
+		)}
+			{@const showGroup = groupMap.get(cell.showSlug)}
+			{@const isFeatured =
+				featured && featured.channelSlug === channel.slug && featured.cell === cell}
+			<div
+				class="tvg-cell tvg-ep-cell"
+				class:now={cell.isLive && pinned}
+				class:live={cell.isLive}
+				class:featured={isFeatured}
+				class:alt={isAlt}
+				class:tvg-now-col={pinned}
+				style="grid-column: {colStart} / span {colSpan}; grid-row: {chIdx + 2};"
+				role="button"
+				tabindex="0"
+				aria-label="{showGroup?.name ?? cell.showSlug} - {cell.title}{cell.isLive
+					? ' (live)'
+					: ' (off air)'}"
+				onclick={() => selectFeaturedFromCell(channel, cell)}
+				ondblclick={() => handleCellDblClick(cell)}
+				onkeydown={(e) => {
+					if (e.key === 'Enter') {
+						e.preventDefault();
+						if (cell.isLive) handleCellDblClick(cell);
+						else selectFeaturedFromCell(channel, cell);
+					} else if (e.key === ' ') {
+						e.preventDefault();
+						selectFeaturedFromCell(channel, cell);
+					}
+				}}
+				title={cell.isLive
+					? 'Click to preview · double-click to chat'
+					: 'Off air — click to preview'}
+			>
+				<div class="ep-show">
+					<span class="ep-show-name">{(showGroup?.name ?? cell.showSlug).toUpperCase()}</span>
+					{#if colSpan > 1}<span class="ep-runtime">{colSpan * 30}MIN</span>{/if}
 				</div>
-				{#if showOnAir && featuredGroup}
-					<button
-						class="btn primary"
-						onclick={() => {
-							if (featuredGroup) os.openChat(featuredGroup);
-						}}
-					>
-						▸ CHAT
-					</button>
-				{/if}
+				<div class="ep-title">
+					"{cell.title}" {#if cell.year}<span class="ep-year">({cell.year})</span>{/if}
+				</div>
 			</div>
-		</div>
-	{/if}
+		{/snippet}
 
-	<!-- Date Bar -->
-	<div class="tvg-datebar">
-		<span class="tvg-datebar-date">{formatGuideDate(os.now, os.timezone)}</span>
-		<button
-			class="tvg-datebar-live"
-			onclick={() => {
-				if (scrollerEl) scrollerEl.scrollLeft = 0;
-				paused = true;
-				setTimeout(() => {
-					paused = false;
-				}, 1000);
-			}}
-		>
-			{#if sortedChannels.some((ch) => getCurrentSlot(ch, os.slotNow, os.timezone) !== null)}
-				<span class="tvg-now-dot live">●</span>LIVE @ {formatLiveClock(os.now, os.timezone)}
-			{:else}
-				<span class="tvg-now-dot">●</span>OFF AIR · {formatLiveClock(os.now, os.timezone)}
-			{/if}
-			{#if paused}<span class="tvg-paused"> · ⏸ paused</span>{/if}
-		</button>
-	</div>
+		<!-- Preview Pane -->
+		{#if featured}
+			{@const feat = featured}
+			{@const featuredGroup = groupMap.get(feat.cell.showSlug)}
+			{@const featuredBots = featuredGroup ? getGroupBots(featuredGroup) : []}
 
-	<!-- Timeline Grid: fixed left (CH + NOW) + scrolling right -->
-	<div
-		class="tvg-schedule"
-		role="region"
-		aria-label="TV schedule"
-		onmouseenter={os.tweaks.tvPauseOnHover
-			? () => {
+			<div class="tvg-preview">
+				<div class="tvg-preview-bar">
+					<span class="tvg-preview-net">{feat.net} · CHANNEL {feat.ch}</span>
+					<span class="tvg-preview-time">
+						{#if feat.cell.isLive}ON NOW{:else}UPCOMING{/if}
+					</span>
+				</div>
+				<div class="tvg-preview-main">
+					<div class="tvg-preview-text">
+						<div class="tvg-preview-titleline">
+							<span class="tvg-preview-title">"{feat.cell.title}"</span>
+							{#if feat.cell.year}<span class="tvg-preview-year">({feat.cell.year})</span>{/if}
+						</div>
+						<div class="tvg-preview-showname">
+							{featuredGroup?.name ?? feat.cell.showSlug}
+							{#if featuredGroup}<span class="tvg-preview-era"> · {featuredGroup.era}</span>{/if}
+						</div>
+						<div class="tvg-preview-dialogue">
+							<span class="tvg-preview-who">{featuredBots[0]?.name.toUpperCase() ?? '—'}:</span>
+							<span class="tvg-preview-line">"{featuredBots[0]?.greeting ?? '...'}"</span>
+						</div>
+					</div>
+					{#if feat.cell.isLive && featuredGroup}
+						<button
+							class="btn primary"
+							onclick={() => {
+								if (featuredGroup) os.openChat(featuredGroup);
+							}}
+						>
+							▸ CHAT
+						</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
+
+		<!-- Date Bar -->
+		<div class="tvg-datebar">
+			<span class="tvg-datebar-date">{formatGuideDate(os.now, os.timezone)}</span>
+			<button
+				class="tvg-datebar-live"
+				onclick={() => {
+					if (scrollerEl) scrollerEl.scrollLeft = 0;
 					paused = true;
-				}
-			: undefined}
-		onmouseleave={os.tweaks.tvPauseOnHover
-			? () => {
-					paused = false;
-				}
-			: undefined}
-	>
-		<!-- Fixed panel: CH + NOW -->
-		<div class="tvg-fixed" bind:this={fixedEl}>
-			<div
-				class="tvg-fixed-grid"
-				style="grid-template-columns: {CHANNEL_COL_PX}px {COLUMN_WIDTH_PX}px;"
+					setTimeout(() => {
+						paused = false;
+					}, 1000);
+				}}
 			>
-				<div class="tvg-cell tvg-ch-cell tvg-ch-head" style="grid-column: 1; grid-row: 1;">CH</div>
-				<div class="tvg-cell tvg-time-cell now" style="grid-column: 2; grid-row: 1;">
-					<span class="tvg-now-dot">●</span>
-					{slots[0].label}
-				</div>
-
-				{#each schedule as { channel, cells }, chIdx (channel.slug)}
-					{@const isAlt = chIdx % 2 === 1}
-					{@const currentShowSlug =
-						getCurrentSlot(channel, os.slotNow, os.timezone)?.showSlug ?? null}
-					{@const nowCell = cells.find((c) => c.startSlot === 0)}
-					<div
-						class="tvg-cell tvg-ch-cell"
-						class:alt={isAlt}
-						class:current={currentShowSlug === activeChatGroupSlug && activeChatGroupSlug !== null}
-						style="grid-column: 1; grid-row: {chIdx + 2}; cursor: pointer;"
-						role="button"
-						tabindex="0"
-						onclick={() => selectFeaturedFromChannel(channel)}
-						onkeydown={(e) => {
-							if (e.key === 'Enter' || e.key === ' ') {
-								e.preventDefault();
-								selectFeaturedFromChannel(channel);
-							}
-						}}
-					>
-						<div class="ch-num">{String(channel.number).padStart(2, '0')}</div>
-						<div class="ch-net">{channel.network}</div>
-						{#if currentShowSlug === activeChatGroupSlug && activeChatGroupSlug !== null}
-							<button
-								class="ch-open"
-								onclick={(e) => {
-									e.stopPropagation();
-									if (activeChatGroupSlug) os.focusWindow(`chat:${activeChatGroupSlug}`);
-								}}
-								title="Bring chat window to front">● open</button
-							>
-						{/if}
-					</div>
-
-					<!-- NOW cell -->
-					{#if nowCell}
-						{@render epCell(channel, nowCell, chIdx, isAlt, 2, 1, true)}
-					{:else}
-						<div
-							class="tvg-cell tvg-ep-cell tvg-now-col off-air"
-							class:alt={isAlt}
-							style="grid-column: 2; grid-row: {chIdx + 2};"
-						>
-							<div class="ep-show"><span class="ep-show-name">OFF AIR</span></div>
-						</div>
-					{/if}
-				{/each}
-			</div>
+				{#if sortedChannels.some((ch) => getCurrentSlot(ch, os.slotNow, os.timezone) !== null)}
+					<span class="tvg-now-dot live">●</span>LIVE @ {formatLiveClock(os.now, os.timezone)}
+				{:else}
+					<span class="tvg-now-dot">●</span>OFF AIR · {formatLiveClock(os.now, os.timezone)}
+				{/if}
+				{#if paused}<span class="tvg-paused"> · ⏸ paused</span>{/if}
+			</button>
 		</div>
 
-		<!-- Scrollable panel: remaining time slots -->
+		<!-- Timeline Grid: fixed left (CH + NOW) + scrolling right -->
 		<div
-			class="tvg-scroller"
-			bind:this={scrollerEl}
-			onscroll={() => {
-				if (fixedEl && scrollerEl) fixedEl.scrollTop = scrollerEl.scrollTop;
-			}}
+			class="tvg-schedule"
+			role="region"
+			aria-label="TV schedule"
+			onmouseenter={os.tweaks.tvPauseOnHover
+				? () => {
+						paused = true;
+					}
+				: undefined}
+			onmouseleave={os.tweaks.tvPauseOnHover
+				? () => {
+						paused = false;
+					}
+				: undefined}
 		>
-			<div
-				class="tvg-scroll-grid"
-				style="grid-template-columns: repeat({slots.length - 1}, {COLUMN_WIDTH_PX}px);"
-			>
-				{#each slots as s, i (i)}
-					{#if i > 0}
+			<!-- Fixed panel: CH + NOW -->
+			<div class="tvg-fixed" bind:this={fixedEl}>
+				<div
+					class="tvg-fixed-grid"
+					style="grid-template-columns: {CHANNEL_COL_PX}px {COLUMN_WIDTH_PX}px;"
+				>
+					<div class="tvg-cell tvg-ch-cell tvg-ch-head" style="grid-column: 1; grid-row: 1;">
+						CH
+					</div>
+					<div class="tvg-cell tvg-time-cell now" style="grid-column: 2; grid-row: 1;">
+						<span class="tvg-now-dot">●</span>
+						{slots[0].label}
+					</div>
+
+					{#each schedule as { channel, cells }, chIdx (channel.slug)}
+						{@const isAlt = chIdx % 2 === 1}
+						{@const currentShowSlug =
+							getCurrentSlot(channel, os.slotNow, os.timezone)?.showSlug ?? null}
+						{@const nowCell = cells.find((c) => c.startSlot === 0)}
 						<div
-							class="tvg-cell tvg-time-cell"
-							class:day-boundary={s.isDayBoundary}
-							style="grid-column: {i}; grid-row: 1;"
+							class="tvg-cell tvg-ch-cell"
+							class:alt={isAlt}
+							class:current={currentShowSlug === activeChatGroupSlug &&
+								activeChatGroupSlug !== null}
+							style="grid-column: 1; grid-row: {chIdx + 2}; cursor: pointer;"
+							role="button"
+							tabindex="0"
+							onclick={() => selectFeaturedFromChannel(channel)}
+							onkeydown={(e) => {
+								if (e.key === 'Enter' || e.key === ' ') {
+									e.preventDefault();
+									selectFeaturedFromChannel(channel);
+								}
+							}}
 						>
-							{#if s.isDayBoundary}<span class="tvg-day-mark">→ </span>{/if}
-							{s.label}
+							<div class="ch-num">{String(channel.number).padStart(2, '0')}</div>
+							<div class="ch-net">{channel.network}</div>
+							{#if currentShowSlug === activeChatGroupSlug && activeChatGroupSlug !== null}
+								<button
+									class="ch-open"
+									onclick={(e) => {
+										e.stopPropagation();
+										if (activeChatGroupSlug) os.focusWindow(`chat:${activeChatGroupSlug}`);
+									}}
+									title="Bring chat window to front"
+								>
+									● open
+								</button>
+							{/if}
 						</div>
-					{/if}
-				{/each}
 
-				{#each schedule as { channel, cells }, chIdx (channel.slug)}
-					{@const isAlt = chIdx % 2 === 1}
-					{@const nowCell = cells.find((c) => c.startSlot === 0)}
-
-					{#if nowCell && nowCell.span > 1}
-						{@render epCell(channel, nowCell, chIdx, isAlt, 1, nowCell.span - 1, false)}
-					{/if}
-
-					{#each cells as cell (cell.startSlot)}
-						{#if cell.startSlot > 0}
-							{@render epCell(channel, cell, chIdx, isAlt, cell.startSlot, cell.span, false)}
+						<!-- NOW cell -->
+						{#if nowCell}
+							{@render epCell(channel, nowCell, chIdx, isAlt, 2, 1, true)}
+						{:else}
+							<div
+								class="tvg-cell tvg-ep-cell tvg-now-col off-air"
+								class:alt={isAlt}
+								style="grid-column: 2; grid-row: {chIdx + 2};"
+							>
+								<div class="ep-show"><span class="ep-show-name">OFF AIR</span></div>
+							</div>
 						{/if}
 					{/each}
-				{/each}
+				</div>
+			</div>
+
+			<!-- Scrollable panel: remaining time slots -->
+			<div
+				class="tvg-scroller"
+				bind:this={scrollerEl}
+				onscroll={() => {
+					if (fixedEl && scrollerEl) fixedEl.scrollTop = scrollerEl.scrollTop;
+				}}
+			>
+				<div
+					class="tvg-scroll-grid"
+					style="grid-template-columns: repeat({slots.length - 1}, {COLUMN_WIDTH_PX}px);"
+				>
+					{#each slots as s, i (i)}
+						{#if i > 0}
+							<div
+								class="tvg-cell tvg-time-cell"
+								class:day-boundary={s.isDayBoundary}
+								style="grid-column: {i}; grid-row: 1;"
+							>
+								{#if s.isDayBoundary}<span class="tvg-day-mark">→ </span>{/if}
+								{s.label}
+							</div>
+						{/if}
+					{/each}
+
+					{#each schedule as { channel, cells }, chIdx (channel.slug)}
+						{@const isAlt = chIdx % 2 === 1}
+						{@const nowCell = cells.find((c) => c.startSlot === 0)}
+
+						{#if nowCell && nowCell.span > 1}
+							{@render epCell(channel, nowCell, chIdx, isAlt, 1, nowCell.span - 1, false)}
+						{/if}
+
+						{#each cells as cell (cell.startSlot)}
+							{#if cell.startSlot > 0}
+								{@render epCell(channel, cell, chIdx, isAlt, cell.startSlot, cell.span, false)}
+							{/if}
+						{/each}
+					{/each}
+				</div>
+			</div>
+		</div>
+
+		<!-- Bottom Marquee -->
+		<div class="tvg-marquee">
+			<div class="tvg-marquee-track" style="animation-duration: {os.tweaks.marqueeLoop}s;">
+				{marqueeText}&nbsp;&nbsp;&nbsp;{marqueeText}
 			</div>
 		</div>
 	</div>
-
-	<!-- Bottom Marquee -->
-	<div class="tvg-marquee">
-		<div class="tvg-marquee-track" style="animation-duration: {os.tweaks.marqueeLoop}s;">
-			{marqueeText}&nbsp;&nbsp;&nbsp;{marqueeText}
-		</div>
-	</div>
-</div>
+{/if}
 
 <style>
 	.tvguide {

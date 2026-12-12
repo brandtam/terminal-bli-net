@@ -1,0 +1,12 @@
+[package]
+name = "backup"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen.workspace = true
+base64 = "0.22"

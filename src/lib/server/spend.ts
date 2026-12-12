@@ -1,15 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 
-/**
- * Per-IP rate throttle + model pricing.
- *
- * Dollar ceilings are owned by the Spend Ledger now (see
- * `src/lib/server/spend-ledger/`, docs/adr/0005); the superseded KV monthly
- * spend counters were removed. What remains here is the approximate per-IP
- * hourly rate throttle (a fairness control, not a money guarantee) and the
- * canonical model pricing table the ledger reuses for cost.
- */
-
+// The ledger enforces dollar ceilings. KV only provides an approximate per-IP throttle.
 import type { LlmTokenUsage } from '$lib/types';
 
 // ---------------------------------------------------------------------------
@@ -73,34 +64,20 @@ export interface CanRespondResult {
 
 /** "rate:203.0.113.42:2026-05-23-14" */
 export function rateLimitKey(ip: string, now: Date = new Date()): string {
-	const yyyy = now.getUTCFullYear();
-	const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
-	const dd = String(now.getUTCDate()).padStart(2, '0');
-	const hh = String(now.getUTCHours()).padStart(2, '0');
-	return `rate:${ip}:${yyyy}-${mm}-${dd}-${hh}`;
+	return hourlyRateWindow('rate', ip, now).key;
 }
 
-/**
- * Seconds remaining until the top of the next UTC hour.
- * Used as the TTL for per-IP rate limit keys so they auto-expire.
- */
-function secondsUntilNextHour(now: Date = new Date()): number {
-	const nextHour = new Date(now);
-	nextHour.setUTCMinutes(0, 0, 0);
-	nextHour.setUTCHours(nextHour.getUTCHours() + 1);
-	return Math.ceil((nextHour.getTime() - now.getTime()) / 1000);
+/** Capture key and TTL together before KV I/O. The old key is unreachable next hour. */
+export function hourlyRateWindow(prefix: 'rate' | 'subscribe-rate', ip: string, now = new Date()) {
+	const hour = now.toISOString().slice(0, 13).replace('T', '-');
+	const secondsRemaining = 3600 - now.getUTCMinutes() * 60 - now.getUTCSeconds();
+	return { key: prefix + ':' + ip + ':' + hour, expirationTtl: Math.max(60, secondsRemaining) };
 }
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-/**
- * Check whether the request should be allowed to proceed.
- *
- * This is only a request throttle. Per-provider budget gates are checked by
- * the shared LLM client so it can fall back provider-by-provider.
- */
 export async function canRespond(config: SpendConfig, ip: string): Promise<CanRespondResult> {
 	const rateRaw = await config.kv.get(rateLimitKey(ip));
 	const currentRate = rateRaw ? parseInt(rateRaw, 10) : 0;
@@ -119,20 +96,18 @@ export async function canRespond(config: SpendConfig, ip: string): Promise<CanRe
  * Call this when a message is accepted.
  */
 export async function recordMessage(kv: KVNamespace, ip: string): Promise<void> {
-	const rateKey = rateLimitKey(ip);
+	const { key: rateKey, expirationTtl } = hourlyRateWindow('rate', ip);
 	const rateRaw = await kv.get(rateKey);
 	const rateCount = rateRaw ? parseInt(rateRaw, 10) : 0;
-	const ttl = secondsUntilNextHour();
 
-	await kv.put(rateKey, String(rateCount + 1), { expirationTtl: ttl });
+	await kv.put(rateKey, String(rateCount + 1), { expirationTtl });
 }
 
 export function getModelPricing(model: string): ModelPricing {
-	const pricing = MODEL_PRICING_USD_PER_MILLION[model];
-	if (!pricing) {
+	if (typeof model !== 'string' || !Object.hasOwn(MODEL_PRICING_USD_PER_MILLION, model)) {
 		throw new Error(`No token pricing configured for model "${model}"`);
 	}
-	return pricing;
+	return MODEL_PRICING_USD_PER_MILLION[model];
 }
 
 export function calculateTokenCostUsd(usage: LlmTokenUsage): number {

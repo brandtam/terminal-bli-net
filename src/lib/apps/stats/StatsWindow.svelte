@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CatalogStatus from '$lib/components/CatalogStatus.svelte';
 	import { getAppContext } from '$lib/os/os-context';
 
 	// Window components take no props — they read the shared context and derive
@@ -8,16 +9,20 @@
 	const botCount = $derived(os.bots.length);
 </script>
 
-<div class="stats">
-	<div class="row"><span>Shows online</span><span class="n">{showCount}</span></div>
-	<div class="row"><span>Characters</span><span class="n">{botCount}</span></div>
-	<div class="row"><span>Messages sent today</span><span class="n">14,209</span></div>
-	<div class="row"><span>"That's what she said"s</span><span class="n">3,481</span></div>
-	<div class="row"><span>Marriages (Ross)</span><span class="n">3</span></div>
-	<div class="row"><span>Server uptime</span><span class="n">98.4%</span></div>
-	<div class="row"><span>Cease-and-desist letters</span><span class="n">0*</span></div>
-	<p class="footnote">* for now. love &amp; respect to every fictional legal department, etc.</p>
-</div>
+{#if os.catalogStatus !== 'ready'}
+	<CatalogStatus />
+{:else}
+	<div class="stats">
+		<div class="row"><span>Shows online</span><span class="n">{showCount}</span></div>
+		<div class="row"><span>Characters</span><span class="n">{botCount}</span></div>
+		<div class="row"><span>Messages sent today</span><span class="n">14,209</span></div>
+		<div class="row"><span>"That's what she said"s</span><span class="n">3,481</span></div>
+		<div class="row"><span>Marriages (Ross)</span><span class="n">3</span></div>
+		<div class="row"><span>Server uptime</span><span class="n">98.4%</span></div>
+		<div class="row"><span>Cease-and-desist letters</span><span class="n">0*</span></div>
+		<p class="footnote">* for now. love &amp; respect to every fictional legal department, etc.</p>
+	</div>
+{/if}
 
 <style>
 	.stats {

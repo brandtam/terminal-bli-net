@@ -1,4 +1,7 @@
-import { z } from 'zod';
+import { invalidBodyId } from './storage/base64';
+import { diskGraphError } from './disk-graph';
+import { scrubDialerSessions } from '$lib/apps/dialer/portable';
+import { z } from 'zod/mini';
 import type { FsNode, FsResult, NodeId, TerminalVolume } from './types';
 import { fsNodeSchema } from './schemas';
 import { ok, fail } from './errors';
@@ -19,6 +22,9 @@ import type { TweaksState, Conversation, WindowState } from '$lib/types';
  * terminal.os.windows                  | Yes (v2)  | Window layout
  * terminal.os.session                  | No        | Per-session unique ID
  * terminal.os.firstVisit               | No        | Should reset on new device
+ * terminal.app.chatrbot.sessionToken   | No        | Device-local chat credential
+ * terminal.app.dialer.session          | No        | Device-local login bound to the disk installation
+ * terminal.os.sound                    | No        | Keep mute and volume local to this device
  */
 
 // --- Backup preferences ---
@@ -31,17 +37,17 @@ export type BackupPreferences = {
 };
 
 const backupPreferencesSchema = z.object({
-	tweaks: z
-		.object({
+	tweaks: z.optional(
+		z.object({
 			wallpaper: z.string(),
 			accent: z.string(),
 			tvGridLoop: z.number(),
 			marqueeLoop: z.number(),
 			tvPauseOnHover: z.boolean()
 		})
-		.optional(),
-	conversations: z
-		.record(
+	),
+	conversations: z.optional(
+		z.record(
 			z.string(),
 			z.object({
 				botId: z.string(),
@@ -55,10 +61,10 @@ const backupPreferencesSchema = z.object({
 				updatedAt: z.number()
 			})
 		)
-		.optional(),
-	timezone: z.string().nullable().optional(),
-	windows: z
-		.array(
+	),
+	timezone: z.optional(z.nullable(z.string())),
+	windows: z.optional(
+		z.array(
 			z.object({
 				id: z.string(),
 				x: z.number(),
@@ -68,7 +74,7 @@ const backupPreferencesSchema = z.object({
 				z: z.number()
 			})
 		)
-		.optional()
+	)
 });
 
 // --- Backup format ---
@@ -146,38 +152,26 @@ const backupSchemaV1 = z.object({
 	bodies: z.record(z.string(), z.string())
 });
 
-const backupSchemaV2 = z.object({
-	format: z.literal('terminal-hd'),
-	version: z.literal(2),
-	exportedAt: z.string(),
-	disk: z.object({
-		id: z.string(),
-		name: z.string(),
-		ownedApps: z.array(z.string()).optional()
-	}),
-	nodes: z.array(fsNodeSchema),
-	bodies: z.record(z.string(), z.string()),
-	preferences: backupPreferencesSchema.optional()
-});
-
-const backupSchemaV3 = z.object({
-	format: z.literal('terminal-hd'),
-	version: z.literal(3),
-	exportedAt: z.string(),
-	disk: z.object({
-		id: z.string(),
-		name: z.string(),
-		ownedApps: z.array(z.string()).optional()
-	}),
-	nodes: z.array(fsNodeSchema),
-	bodies: z.record(z.string(), z.string()),
-	preferences: backupPreferencesSchema.optional()
-});
+function versionedBackup(version: 2 | 3) {
+	return z.object({
+		format: z.literal('terminal-hd'),
+		version: z.literal(version),
+		exportedAt: z.string(),
+		disk: z.object({
+			id: z.string(),
+			name: z.string(),
+			ownedApps: z.optional(z.array(z.string()))
+		}),
+		nodes: z.array(fsNodeSchema),
+		bodies: z.record(z.string(), z.string()),
+		preferences: z.optional(backupPreferencesSchema)
+	});
+}
 
 const backupSchema = z.discriminatedUnion('version', [
 	backupSchemaV1,
-	backupSchemaV2,
-	backupSchemaV3
+	versionedBackup(2),
+	versionedBackup(3)
 ]);
 
 // --- Export ---
@@ -193,6 +187,7 @@ export function buildBackup(
 		if (node.flags?.hidden) continue;
 		visibleNodes.push(node);
 	}
+	scrubDialerSessions(visibleNodes);
 
 	return {
 		format: 'terminal-hd',
@@ -214,9 +209,11 @@ export function buildBackup(
 export function validateBackup(data: unknown): FsResult<BackupFile> {
 	const result = backupSchema.safeParse(data);
 	if (!result.success) {
-		return fail('invalid_backup', 'Backup file is not valid', result.error.format());
+		return fail('invalid_backup', 'Backup file is not valid', z.formatError(result.error));
 	}
-	return ok(result.data as BackupFile);
+	const backup = result.data as BackupFile;
+	scrubDialerSessions(backup.nodes);
+	return ok(backup);
 }
 
 // --- Preview ---
@@ -271,4 +268,20 @@ export function validateDiskForExport(
 		return fail('corrupt_disk', 'Disk has no nodes');
 	}
 	return ok(undefined);
+}
+
+// The public envelope decoder also serves metadata-only callers. Both restore
+// entry points require a complete disk in addition to that envelope.
+export async function preflightBackup(data: unknown): Promise<FsResult<BackupFile>> {
+	const decoded = validateBackup(data);
+	if (!decoded.ok) return decoded;
+	const backup = decoded.value;
+	const sizes = new Map<string, number>();
+	if (backup.version === 3) {
+		const invalid = await invalidBodyId(backup.bodies, sizes);
+		if (invalid !== undefined)
+			return fail('invalid_backup', `Backup body "${invalid}" is not valid base64`);
+	}
+	const error = diskGraphError(backup.disk.id, backup.nodes, sizes);
+	return error ? fail('invalid_backup', error) : decoded;
 }

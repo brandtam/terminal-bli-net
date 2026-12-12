@@ -3,48 +3,33 @@ import type { RequestHandler } from './$types';
 import { verifyTurnstileTokenResult } from '$lib/server/turnstile';
 import { registerCaller } from '$lib/server/dialer/auth';
 import { mintSession } from '$lib/server/dialer/session';
-import { dialerEnv } from '$lib/server/dialer/guard';
+import { asString, dialerEnv, readDialerBody } from '$lib/server/dialer/guard';
 
-interface RegisterBody {
-	handle?: string;
-	password?: string;
-	turnstileToken?: string;
-	questionnaire?: unknown;
-}
-
-/**
- * Claim a handle. Turnstile-gated (same seam and same fail-open semantics as
- * the chat gate: no secret configured → admit; siteverify unreachable → admit
- * and log). Registration grants the 3 starter ratio credits and answers with a
- * fresh session token.
- */
+/** Require fresh Turnstile proof for each registration outside keyless development. */
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const env = dialerEnv(platform);
 
-	let body: RegisterBody;
-	try {
-		body = (await request.json()) as RegisterBody;
-	} catch {
-		throw error(400, 'BAD REQUEST');
-	}
+	const body = await readDialerBody(request);
 
-	if (env.TURNSTILE_SECRET) {
+	if (!env.TURNSTILE_SECRET?.trim()) {
+		if (!import.meta.env.DEV) throw error(503, 'REGISTRATION UNAVAILABLE');
+	} else {
 		const verdict = await verifyTurnstileTokenResult(
 			env.TURNSTILE_SECRET,
-			body.turnstileToken ?? '',
+			asString(body.turnstileToken),
 			getClientAddress()
 		);
 		if (verdict === 'invalid') throw error(403, 'REGISTRATION REFUSED');
 		if (verdict === 'unavailable') {
-			console.error('[dialer] turnstile siteverify unavailable; admitting registration');
+			throw error(503, 'REGISTRATION UNAVAILABLE');
 		}
 	}
 
 	const now = new Date();
 	const result = await registerCaller(
 		env.DIALER_DB,
-		body.handle ?? '',
-		body.password ?? '',
+		asString(body.handle),
+		asString(body.password),
 		body.questionnaire === undefined ? null : JSON.stringify(body.questionnaire),
 		now
 	);

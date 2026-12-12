@@ -1,19 +1,15 @@
 <script lang="ts">
 	let {
 		visible = true,
+		onSkip,
 		onComplete
 	}: {
 		visible: boolean;
+		onSkip?: () => void;
 		onComplete?: () => void;
 	} = $props();
 
 	let show = $state(true);
-
-	$effect(() => {
-		if (!visible) {
-			// fade-out starts via CSS class; transitionend handler cleans up
-		}
-	});
 </script>
 
 {#if show}
@@ -30,6 +26,7 @@
 		<div class="boot-content">
 			<div class="boot-glyph">:)</div>
 			<div class="boot-label">Terminal</div>
+			{#if onSkip}<button class="skip" onclick={onSkip}>Skip startup</button>{/if}
 		</div>
 	</div>
 {/if}
@@ -49,6 +46,19 @@
 
 	.boot-screen.fade-out {
 		opacity: 0;
+		pointer-events: none;
+	}
+
+	.skip {
+		position: absolute;
+		bottom: 10%;
+		left: 50%;
+		transform: translateX(-50%);
+		background: transparent;
+		border: 1px solid currentColor;
+		color: var(--brand-color-paper, #e8e1d3);
+		padding: 6px 12px;
+		cursor: pointer;
 	}
 
 	.boot-content {

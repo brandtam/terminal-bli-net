@@ -11,6 +11,7 @@
  * enforced as an atomic claim on callers.last_post_at so concurrent requests
  * can't both win.
  */
+import { normalizeBody } from './text';
 import { epochSeconds } from './auth';
 import { BOARD_SECTIONS, type PublicBoard } from './boards';
 
@@ -42,11 +43,9 @@ export interface PostView {
 
 export type WriteFailure = 'invalid-section' | 'invalid-title' | 'invalid-body' | 'cooldown';
 export type CreateTopicResult =
-	| { ok: true; topicId: number; postId: number }
-	| { ok: false; reason: WriteFailure };
+	{ ok: true; topicId: number; postId: number } | { ok: false; reason: WriteFailure };
 export type CreatePostResult =
-	| { ok: true; postId: number }
-	| { ok: false; reason: WriteFailure | 'no-topic' };
+	{ ok: true; postId: number } | { ok: false; reason: WriteFailure | 'no-topic' };
 
 /**
  * Topics on a board: pinned canon first in fiction order, then community
@@ -187,7 +186,12 @@ export async function createPost(
 	if (!body) return { ok: false, reason: 'invalid-body' };
 
 	const topic = await db
-		.prepare('SELECT id FROM topics WHERE id = ?1 AND board = ?2')
+		.prepare(
+			`SELECT id FROM topics WHERE id = ?1 AND board = ?2
+			AND (canon = 1 OR EXISTS (
+				SELECT 1 FROM posts WHERE topic_id = topics.id AND flagged = 0 AND deleted_at IS NULL
+			))`
+		)
 		.bind(topicId, board)
 		.first();
 	if (!topic) return { ok: false, reason: 'no-topic' };
@@ -206,7 +210,10 @@ export async function createPost(
 
 /** Make a hidden post visible (moderation cleared it). */
 export async function setPostVisible(db: D1Database, postId: number): Promise<void> {
-	await db.prepare('UPDATE posts SET flagged = 0 WHERE id = ?1 AND canon = 0').bind(postId).run();
+	await db
+		.prepare('UPDATE posts SET flagged = 0 WHERE id = ?1 AND canon = 0 AND deleted_at IS NULL')
+		.bind(postId)
+		.run();
 }
 
 /** Soft-delete a post (moderation rejected it); the nightly sweep hard-deletes. */
@@ -251,12 +258,6 @@ function cleanLine(raw: string): string {
  * Empty or oversized bodies come back '' (invalid).
  */
 function cleanBody(raw: string): string {
-	const body = raw
-		.replace(/\r\n?/g, '\n')
-		.replace(/\t/g, ' ')
-		// eslint-disable-next-line no-control-regex
-		.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
-		.trim();
-	if (body.length === 0 || body.length > BODY_MAX_CHARS) return '';
-	return body;
+	const body = normalizeBody(raw).trim();
+	return body.length <= BODY_MAX_CHARS ? body : '';
 }

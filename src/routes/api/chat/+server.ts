@@ -1,3 +1,4 @@
+import { readRequestJson } from '$lib/server/request-json';
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { streamCompletion, defaultModelFor, isLlmProvider } from '$lib/server/llm';
@@ -203,13 +204,12 @@ function sseResponse(
 	},
 	extraHeaders?: Record<string, string>
 ): Response {
-	const encoder = new TextEncoder();
 	let clientConnected = true;
 
 	async function drain(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
 		const send = (payload: unknown) => {
 			if (clientConnected) {
-				controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+				controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
 			}
 		};
 		const reader = source.getReader();
@@ -275,7 +275,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	let body: unknown;
 	try {
-		body = await request.json();
+		body = await readRequestJson(request);
 	} catch {
 		throw error(400, 'Invalid JSON body');
 	}
@@ -325,7 +325,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		throw error(chatSession.status, chatSession.reason ?? 'Chat is not available');
 	}
 
-	// Per-IP fairness throttle (approximate, KV) — unchanged.
+	// Per-IP fairness throttle (approximate, KV).
 	const gate = await canRespond(
 		{ kv: env.KV, rateLimitPerHour: parseRateLimitPerHour(env.RATE_LIMIT_PER_HOUR) },
 		ip
@@ -386,7 +386,9 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		throw error(500, 'Admitted provider is not configured');
 	}
 
+	const attempted = new Set<LlmProvider>();
 	const stream = await streamCompletion({
+		onAttempt: (provider) => attempted.add(provider),
 		systemPrompt: chatSession.systemPrompt,
 		messages,
 		providers: admittedProviders,
@@ -405,6 +407,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				if (actual) {
 					return ledger.reconcile(hold.reservationId, actual, now);
 				}
+				if (attempted.has(hold.provider)) {
+					return ledger.reconcile(
+						hold.reservationId,
+						{ provider: hold.provider, usd: hold.reservedUsd },
+						now
+					);
+				}
 				return ledger.release(hold.reservationId, now);
 			})
 		).then(() => undefined);
@@ -421,6 +430,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						console.error('[chat SSE] usage reported for an unreserved provider:', chunk.usage);
 						return;
 					}
+					// Partial output cannot bound what the provider generated after a failure.
+					if (chunk.usage.estimated && attempted.has(hold.provider)) return;
 					const previous = actualByReservation.get(hold.reservationId);
 					actualByReservation.set(hold.reservationId, {
 						provider: chunk.usage.provider,

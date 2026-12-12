@@ -15,6 +15,7 @@ export class TerminalBuffer {
 	typing = $state(false);
 
 	private queue: { ch: string; fg: string | null }[] = [];
+	private head = 0;
 	private col = 0;
 
 	/** Queue markup text for baud-speed output. A newline is appended. */
@@ -32,8 +33,18 @@ export class TerminalBuffer {
 
 	/** Emit up to `count` queued characters. The rAF loop calls this. */
 	tick(count: number): void {
-		for (let i = 0; i < count && this.queue.length > 0; i++) this.emit(this.queue.shift()!);
-		if (this.queue.length === 0) this.typing = false;
+		for (let i = 0; i < count && this.head < this.queue.length; i++) {
+			this.emit(this.queue[this.head++]);
+		}
+		if (this.head === this.queue.length) {
+			this.queue.length = 0;
+			this.head = 0;
+			this.typing = false;
+		} else if (this.head >= 1024 && this.head >= this.queue.length / 2) {
+			// Reclaim consumed entries even when new output keeps arriving.
+			this.queue = this.queue.slice(this.head);
+			this.head = 0;
+		}
 	}
 
 	/**
@@ -42,13 +53,13 @@ export class TerminalBuffer {
 	 * key — type-ahead, not consumption.
 	 */
 	skip(): void {
-		while (this.queue.length > 0) this.emit(this.queue.shift()!);
-		this.typing = false;
+		this.tick(this.queue.length);
 	}
 
 	clear(): void {
 		this.lines = [[]];
-		this.queue = [];
+		this.queue.length = 0;
+		this.head = 0;
 		this.col = 0;
 		this.typing = false;
 	}
@@ -88,8 +99,7 @@ export class TerminalBuffer {
 		if (token.ch === '\n' || this.col >= TerminalBuffer.COLS) {
 			this.lines.push([]);
 			this.col = 0;
-			if (this.lines.length > TerminalBuffer.MAX_LINES)
-				this.lines.splice(0, this.lines.length - TerminalBuffer.MAX_LINES);
+			this.trim();
 			if (token.ch === '\n') return;
 		}
 		const line = this.lines[this.lines.length - 1];

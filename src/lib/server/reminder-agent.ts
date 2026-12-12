@@ -18,6 +18,9 @@ import type { PublicContentCatalog } from './content-catalog';
 const CONFIRM_RESEND_THROTTLE_SECONDS = 300;
 // Unclicked confirmation links expire after this many days.
 const CONFIRM_TOKEN_TTL_DAYS = 7;
+// A slot lasts 30 minutes. Keep a day for repeat scans and clock changes.
+const DEDUP_WINDOW = '-24 hours';
+const CLEANUP_BATCH_SIZE = 500;
 // Cap the catalog fetch so a hung upstream can't stall the cron alarm.
 const CATALOG_FETCH_TIMEOUT_MS = 10_000;
 
@@ -35,9 +38,6 @@ interface SubscriberRow {
 	email: string;
 	timezone: string;
 	show_subscriptions: string;
-	status: 'pending' | 'active';
-	unsubscribe_token: string;
-	confirmation_token: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -75,6 +75,15 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 				PRIMARY KEY (email, slot_key)
 			)
 		`;
+		this.sql`CREATE INDEX IF NOT EXISTS reminder_age ON sent_reminders(sent_at)`;
+		this
+			.sql`CREATE INDEX IF NOT EXISTS confirmation_age ON subscribers(status, confirmation_sent_at)`;
+		this.sql`
+			CREATE TRIGGER IF NOT EXISTS clear_reminders AFTER DELETE ON subscribers
+			BEGIN
+				DELETE FROM sent_reminders WHERE email = OLD.email;
+			END
+		`;
 	}
 
 	// -----------------------------------------------------------------------
@@ -82,7 +91,7 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 	// -----------------------------------------------------------------------
 
 	/**
-	 * Initialise the daily cron schedule.
+	 * Initialise the quarter-hourly cron schedule.
 	 * Call once after the DO is created (e.g. from the subscribe endpoint on
 	 * first subscription).
 	 */
@@ -105,28 +114,18 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 		const secret = this.requireEmailSecret();
 		const showsJson = JSON.stringify(shows);
 
-		// Per-email confirmation throttle. The route already rate-limits per IP, but
-		// that's bypassable with rotating IPs — this caps confirmation emails to one
-		// per address per window so the endpoint can't be used to mail-bomb a victim.
-		const throttled = this.sql`
-			SELECT 1 FROM subscribers
-			WHERE email = ${email}
-				AND confirmation_sent_at IS NOT NULL
-				AND confirmation_sent_at > datetime('now', ${`-${CONFIRM_RESEND_THROTTLE_SECONDS} seconds`})
-			LIMIT 1
-		`;
-		if (throttled.length > 0) return;
-
 		const unsubscribeToken = await createEmailActionToken(`unsubscribe:${email}`, secret);
 		const confirmationToken = await createEmailActionToken(
-			`confirm:${email}:${timezone}:${showsJson}`,
+			`confirm:${crypto.randomUUID()}:${email}:${timezone}:${showsJson}`,
 			secret
 		);
 
 		// On conflict we touch only the pending columns + confirmation fields. The
 		// live status/timezone/show_subscriptions are left as-is so an existing
 		// active subscriber keeps getting reminders until they confirm the change.
-		this.sql`
+		// Check the per-address throttle in the write so concurrent signing
+		// requests cannot both send a confirmation.
+		const issued = this.sql`
 			INSERT INTO subscribers (
 				email,
 				status,
@@ -142,9 +141,13 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 				confirmation_sent_at = datetime('now'),
 				pending_timezone = ${timezone},
 				pending_shows = ${showsJson}
+			WHERE confirmation_sent_at IS NULL
+				OR confirmation_sent_at <= datetime('now', ${`-${CONFIRM_RESEND_THROTTLE_SECONDS} seconds`})
+			RETURNING email
 		`;
-		await this.sendConfirmationEmail(email, confirmationToken);
+		if (!issued.length) return;
 		await this.ensureCronScheduled();
+		await this.sendConfirmationEmail(email, confirmationToken);
 	}
 
 	async confirmSubscription(token: string): Promise<boolean> {
@@ -174,6 +177,7 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 	}
 
 	async deliverDueReminders(now: Date): Promise<number> {
+		this.pruneExpiredRecords();
 		const catalog = await this.loadCatalog();
 		const leadMinutes = this.resolveLeadMinutes();
 		const subscribers = this.loadSubscribers();
@@ -191,7 +195,7 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 				const reminder = composeReminder({
 					showName: candidate.showName,
 					characterName: candidate.characterName,
-					characterPrompt: `greeting": ${JSON.stringify(candidate.characterGreeting)}`,
+					characterGreeting: candidate.characterGreeting,
 					signedReplyAddr,
 					nextAirTime: candidate.nextAirTime
 				});
@@ -228,7 +232,7 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 
 	private loadSubscribers(): ReminderSubscriber[] {
 		return this.sql<SubscriberRow>`
-			SELECT email, timezone, show_subscriptions, status, unsubscribe_token, confirmation_token
+			SELECT email, timezone, show_subscriptions
 			FROM subscribers
 			WHERE status = 'active'
 		`.map((row) => {
@@ -262,20 +266,53 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 		return (await response.json()) as PublicContentCatalog;
 	}
 
+	// Drain legacy backlogs incrementally, even when the catalog is offline.
+	// Use the same SQLite clock that timestamps confirmations and sends.
+	private pruneExpiredRecords(): void {
+		this.sql`
+			DELETE FROM sent_reminders WHERE rowid IN (
+				SELECT rowid FROM sent_reminders
+				WHERE sent_at <= datetime('now', ${DEDUP_WINDOW})
+				ORDER BY sent_at LIMIT ${CLEANUP_BATCH_SIZE}
+			)
+		`;
+		const expiry = `-${CONFIRM_TOKEN_TTL_DAYS} days`;
+		this.sql`
+			DELETE FROM subscribers WHERE rowid IN (
+				SELECT rowid FROM subscribers
+				WHERE status = 'pending' AND confirmation_sent_at <= datetime('now', ${expiry})
+				ORDER BY confirmation_sent_at LIMIT ${CLEANUP_BATCH_SIZE}
+			)
+		`;
+		this.sql`
+			UPDATE subscribers SET pending_timezone = NULL, pending_shows = NULL,
+				confirmation_token = '', confirmation_sent_at = NULL
+			WHERE rowid IN (
+				SELECT rowid FROM subscribers
+				WHERE status = 'active' AND confirmation_sent_at <= datetime('now', ${expiry})
+				ORDER BY confirmation_sent_at LIMIT ${CLEANUP_BATCH_SIZE}
+			)
+		`;
+	}
+
 	private hasSentReminder(email: string, slotKey: string): boolean {
 		return (
 			this.sql`
 				SELECT 1 FROM sent_reminders
 				WHERE email = ${email} AND slot_key = ${slotKey}
+					AND sent_at > datetime('now', ${DEDUP_WINDOW})
 				LIMIT 1
 			`.length > 0
 		);
 	}
 
 	private markReminderSent(email: string, slotKey: string, showSlug: string): void {
+		// An unsubscribe can complete while SEND_EMAIL is in flight.
 		this.sql`
-			INSERT OR IGNORE INTO sent_reminders (email, slot_key, show_slug)
-			VALUES (${email}, ${slotKey}, ${showSlug})
+			INSERT INTO sent_reminders (email, slot_key, show_slug)
+			SELECT email, ${slotKey}, ${showSlug} FROM subscribers
+			WHERE email = ${email} AND status = 'active'
+			ON CONFLICT(email, slot_key) DO UPDATE SET sent_at = datetime('now')
 		`;
 	}
 

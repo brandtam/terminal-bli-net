@@ -62,6 +62,11 @@ describe('verifyCgaPng', () => {
 			ok: false,
 			reason: 'too-big'
 		});
+		expect(verifyCgaPng(pngFixture().slice(0, -12)).ok).toBe(false);
+		expect(verifyCgaPng(pngFixture({ palette: [] })).ok).toBe(false);
+		const shortHeader = pngFixture();
+		shortHeader.set([73, 72, 68, 82], shortHeader.length - 8);
+		expect(verifyCgaPng(shortHeader).ok).toBe(false);
 		const truncated = pngFixture().slice(0, 20);
 		expect(verifyCgaPng(truncated).ok).toBe(false);
 	});

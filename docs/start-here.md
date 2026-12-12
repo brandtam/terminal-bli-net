@@ -11,13 +11,14 @@ pnpm start-here
 
 ## First Five Minutes
 
+Use the latest Node 26 LTS patch and the pnpm 12 release declared in `package.json`. Only Rust changes require the [Rust build tools](../README.md#run-it-yourself). See [ADR 0009](adr/0009-hybrid-rust.md) for browser parity checks.
+
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open <http://localhost:5173>. No API keys are needed to boot the OS. Chat features
-need `.env` values.
+Open <http://localhost:5173>. No API keys are needed to boot the OS. See the README for local chat and Worker bindings.
 
 Check the current work:
 
@@ -43,14 +44,7 @@ pnpm lint
 pnpm build
 ```
 
-Before merge, make sure the PR carries a change set when the change is
-release-worthy:
-
-```text
-$write-change-set
-```
-
-Manual fallback:
+For release-worthy changes, add one note describing the final PR.
 
 ```bash
 pnpm changeset:add
@@ -81,47 +75,25 @@ Read `docs/writing-an-app.md` for the full walkthrough.
 
 ## Release Workflow
 
-After one or more PRs have merged and pending files exist in `.changeset/`, prepare
-the release with the agent skill:
-
-```text
-$prepare-release
-```
-
-Manual fallback:
+A push to main verifies and deploys staging. Start from a clean, up-to-date main after the feature PRs merge.
 
 ```bash
-pnpm changeset:status
-pnpm changeset:version -- --dry-run
-pnpm test:unit
-pnpm build
-pnpm changeset:version -- --yes
+git switch main
+git pull --ff-only
+pnpm release              # Preview the version and changelog
+pnpm release --yes        # Open release/vX.Y.Z as a PR
 ```
 
-After reviewing generated release files:
+Review and merge that PR. Check staging for the merged commit before pushing the production tag.
 
 ```bash
-git add package.json CHANGELOG.md .changeset/
-git commit -m "chore: release vX.Y.Z"
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git push origin main --follow-tags
+git switch main
+git pull --ff-only
+pnpm release:tag          # Preview the annotated tag
+pnpm release:tag --yes    # Push the tag and start production deployment
 ```
 
-Verify production before publishing the GitHub Release.
-
-## Agent Skills
-
-Codex skills use `$skill-name`, not slash commands.
-
-- `$write-change-set` writes or updates the PR's `.changeset/*.md` file.
-- `$prepare-release` previews and prepares a release from pending change sets.
-
-Plain-language prompts also work:
-
-```text
-Write the change set for this PR.
-Prepare the next release from pending change sets.
-```
+Watch Deploy Terminal in GitHub Actions. A successful deployment and smoke check publishes the GitHub Release. See [setup and recovery](changesets.md#deployment-setup).
 
 ## Docs Map
 

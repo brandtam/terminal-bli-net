@@ -16,7 +16,7 @@ import {
 	previewVersionBump,
 	readPendingChangesets,
 	validatePendingChangesets
-} from './changesets.js';
+} from './changesets.mjs';
 
 const createdRoots = [];
 
@@ -71,7 +71,7 @@ describe('parseChangeset', () => {
 			`---
 type: minor
 category: Added
-link: #12
+issue: #12
 ---
 
 Add folder-addressable Finder windows
@@ -84,7 +84,7 @@ Add folder-addressable Finder windows
 			filename: 'add-finder-routing.md',
 			type: 'minor',
 			category: 'Added',
-			link: '#12',
+			issue: '#12',
 			summary: 'Add folder-addressable Finder windows',
 			body: '- Desktop folder aliases preserve their target folder'
 		});
@@ -104,7 +104,7 @@ category: Misc
 		expect(result.errors).toEqual([
 			'Bad Name.md: filename must be kebab-case markdown',
 			'Bad Name.md: type must be major, minor, or patch',
-			'Bad Name.md: category must be one of Added, Changed, Deprecated, Removed, Fixed, Security, Migration Notes, App Author Notes, Known Issues, Upgrade Notes',
+			'Bad Name.md: category must be one of Added, Changed, Deprecated, Removed, Fixed, Security, Migration Notes, Known Issues, Upgrade Notes',
 			'Bad Name.md: body must start with a one-line summary'
 		]);
 	});
@@ -252,7 +252,7 @@ describe('changelog generation', () => {
 					category: 'Fixed',
 					summary: 'Fix unknown document alerts',
 					body: '',
-					link: ''
+					pr: ''
 				},
 				{
 					filename: 'add.md',
@@ -260,7 +260,7 @@ describe('changelog generation', () => {
 					category: 'Added',
 					summary: 'Add release tooling',
 					body: '- Archives consumed changesets',
-					link: ''
+					pr: ''
 				}
 			],
 			{ date: '2026-06-03' }
@@ -270,13 +270,13 @@ describe('changelog generation', () => {
 
 ### Added
 
-**Add release tooling**
+Add release tooling
 
 - Archives consumed changesets
 
 ### Fixed
 
-**Fix unknown document alerts**
+Fix unknown document alerts
 `);
 	});
 

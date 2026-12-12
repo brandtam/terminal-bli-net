@@ -1,41 +1,24 @@
 /// <reference types="@cloudflare/workers-types" />
 /**
- * Flag-on-write moderation seam (PRD: "moderation, two layers"). Every post
- * and text upload passes here before it is visible; the nightly cron re-runs
- * the same check over anything still flagged.
- *
- * Deliberately NOT the chat route's streamCompletion + spend-ledger stack:
- * that graph imports `$lib/types`, and this module is reachable from the
- * worker entry (cron step 1), which allows relative kit-free imports only.
- * Instead: one plain fetch to the Anthropic Messages API with hard cost
- * bounds — input truncated, a handful of output tokens, and call volume
- * already capped by the fiction's own rate limits (60 s post cooldown,
- * 3 uploads/day, nightly re-audit row cap).
- *
- * The seam only runs when explicitly switched on. DIALER_MODERATION picks the
- * mode: 'open' (default — no LLM calls, everything publishes), 'live' (judge
- * every write), or 'hold' (no LLM calls, every write held hidden for whenever
- * the mode flips back to live). Live mode is additionally metered by a daily
- * call cap so total spend stays bounded no matter how many callers show up.
- *
- * Once live, fail-closed by design: no key, timeout, transport error, cap
- * exhausted, or unparseable verdict all come back 'unavailable' — the caller
- * hides the content (flagged=1) rather than publishing unchecked (PRD: NEVER
- * fail open).
+ * Kit-free so the Worker cron and SvelteKit routes can share one policy.
+ * Only complete, bounded text goes to the provider. Unsupported content
+ * stays hidden without consuming calls or blocking the nightly queue.
  */
+import { setFileVisible, softDeleteFile } from './files';
+import { setPostVisible, softDeletePost } from './topics';
 
 export type ModerationVerdict = 'ok' | 'reject' | 'unavailable';
 export type ModerationMode = 'open' | 'live' | 'hold';
 
 export interface ModerationEnv {
 	ANTHROPIC_API_KEY?: string;
-	/** 'open' (default) | 'live' | 'hold' — see the module comment. */
+	/** 'open' (local only) | 'live' | 'hold' (default) — see the module comment. */
 	DIALER_MODERATION?: string;
 	/** Max LLM calls per UTC day in live mode; default below, 0 is a valid off. */
 	DIALER_MODERATION_DAILY_CAP?: string;
 	/** Optional model override; defaults to the cheap fixed-cost pick below. */
 	DIALER_MODERATION_MODEL?: string;
-	/** Meters the daily cap; absent (node unit tests) skips metering. */
+	/** Required for live calls. */
 	DIALER_DB?: D1Database;
 }
 
@@ -48,10 +31,11 @@ const MAX_OUTPUT_TOKENS = 8;
 const TIMEOUT_MS = 10_000;
 const DEFAULT_DAILY_CAP = 300;
 
-/** Resolve the switch; anything unrecognised falls back to 'open'. */
+/** Resolve the switch; missing and unrecognised settings hold writes. */
 export function moderationMode(env: Pick<ModerationEnv, 'DIALER_MODERATION'>): ModerationMode {
 	const value = env.DIALER_MODERATION?.trim().toLowerCase();
-	return value === 'live' || value === 'hold' ? value : 'open';
+	if (value === 'open' && import.meta.env?.DEV) return 'open';
+	return value === 'live' ? 'live' : 'hold';
 }
 
 /**
@@ -60,16 +44,17 @@ export function moderationMode(env: Pick<ModerationEnv, 'DIALER_MODERATION'>): M
  * Counter rows are keyed by UTC date; the nightly cron prunes stale days.
  */
 async function overDailyCap(env: ModerationEnv): Promise<boolean> {
-	if (!env.DIALER_DB) return false;
+	if (!env.DIALER_DB) return true;
 	const raw = Number(env.DIALER_MODERATION_DAILY_CAP);
 	const cap = Number.isInteger(raw) && raw >= 0 ? raw : DEFAULT_DAILY_CAP;
+	if (cap === 0) return true;
 	const key = `moderation-calls:${new Date().toISOString().slice(0, 10)}`;
 	const row = await env.DIALER_DB.prepare(
 		`INSERT INTO meta (key, value) VALUES (?1, 1)
-		 ON CONFLICT(key) DO UPDATE SET value = value + 1
+		 ON CONFLICT(key) DO UPDATE SET value = value + 1 WHERE value < ?2
 		 RETURNING value`
 	)
-		.bind(key)
+		.bind(key, cap)
 		.first<{ value: number }>();
 	return (row?.value ?? Infinity) > cap;
 }
@@ -98,14 +83,19 @@ export async function moderateText(
 ): Promise<ModerationVerdict> {
 	const mode = moderationMode(env);
 	if (mode === 'open') return 'ok';
-	if (mode === 'hold') return 'unavailable';
+	if (
+		mode === 'hold' ||
+		text.length > MAX_INPUT_CHARS * 2 ||
+		(text.length > MAX_INPUT_CHARS && Array.from(text).length > MAX_INPUT_CHARS)
+	)
+		return 'unavailable';
 
 	const apiKey = env.ANTHROPIC_API_KEY;
 	if (!apiKey) return 'unavailable';
 
 	try {
 		if (await overDailyCap(env)) {
-			console.error('[dialer moderation] daily call cap reached');
+			console.error('[dialer moderation] daily call budget unavailable');
 			return 'unavailable';
 		}
 		const response = await fetch(API_URL, {
@@ -120,7 +110,7 @@ export async function moderateText(
 				max_tokens: MAX_OUTPUT_TOKENS,
 				temperature: 0,
 				system: SYSTEM_PROMPT,
-				messages: [{ role: 'user', content: `${label}:\n${text.slice(0, MAX_INPUT_CHARS)}` }]
+				messages: [{ role: 'user', content: `${label}:\n${text}` }]
 			}),
 			signal: AbortSignal.timeout(TIMEOUT_MS)
 		});
@@ -140,5 +130,84 @@ export async function moderateText(
 	} catch (err) {
 		console.error('[dialer moderation] seam down', err);
 		return 'unavailable';
+	}
+}
+
+type ReviewEnv = ModerationEnv & { DIALER_DB: D1Database };
+
+// Review the normalized content as stored, for both new writes and retries.
+const pendingPosts = `SELECT p.id, t.title, p.body FROM posts p JOIN topics t ON t.id = p.topic_id
+	WHERE p.flagged = 1 AND p.canon = 0 AND p.deleted_at IS NULL`;
+const pendingFiles = `SELECT id, name, kind, body_text FROM files
+	WHERE flagged = 1 AND canon = 0 AND deleted_at IS NULL`;
+type Post = { id: number; title: string; body: string };
+type Upload = { id: string; name: string; kind: string; body_text: string | null };
+
+export async function reviewPost(
+	env: ReviewEnv,
+	target: number | Post,
+	now: Date
+): Promise<ModerationVerdict> {
+	const db = env.DIALER_DB;
+	const post =
+		typeof target === 'number'
+			? await db.prepare(`${pendingPosts} AND p.id = ?1`).bind(target).first<Post>()
+			: target;
+	if (!post) return 'unavailable';
+	const verdict = await moderateText(
+		env,
+		'BBS post (topic title, then body)',
+		`${post.title}\n${post.body}`
+	);
+	if (verdict === 'ok') await setPostVisible(db, post.id);
+	if (verdict === 'reject') await softDeletePost(db, post.id, now);
+	return verdict;
+}
+
+export async function reviewFile(
+	env: ReviewEnv,
+	target: string | Upload,
+	now: Date
+): Promise<ModerationVerdict> {
+	const db = env.DIALER_DB;
+	const file =
+		typeof target === 'string'
+			? await db.prepare(`${pendingFiles} AND id = ?1`).bind(target).first<Upload>()
+			: target;
+	if (!file) return 'unavailable';
+	const textFile = (file.kind === 'txt' || file.kind === 'md') && file.body_text !== null;
+	if (!textFile && moderationMode(env) !== 'open') return 'unavailable';
+	const verdict = await moderateText(
+		env,
+		'BBS file upload',
+		`${file.name}\n${file.body_text ?? ''}`
+	);
+	if (verdict === 'ok') await setFileVisible(db, file.id);
+	if (verdict === 'reject') await softDeleteFile(db, file.id, now);
+	return verdict;
+}
+
+export async function reauditFlagged(env: ReviewEnv, now: Date, limit: number): Promise<void> {
+	const db = env.DIALER_DB;
+	const posts = await db
+		.prepare(`${pendingPosts} ORDER BY p.created_at, p.id LIMIT ?1`)
+		.bind(limit)
+		.all<Post>();
+	for (const post of posts.results) {
+		if ((await reviewPost(env, post, now)) === 'unavailable') return;
+	}
+
+	// Exclude unsupported files before LIMIT so they cannot starve later work.
+	// SQLite length(text) and Array.from both count Unicode code points.
+	const files = await db
+		.prepare(
+			`${pendingFiles}
+		AND kind IN ('txt', 'md') AND length(name) + 1 + length(body_text) <= ?1
+		ORDER BY created_at, id LIMIT ?2`
+		)
+		.bind(MAX_INPUT_CHARS, limit)
+		.all<Upload>();
+	for (const file of files.results) {
+		if ((await reviewFile(env, file, now)) === 'unavailable') return;
 	}
 }

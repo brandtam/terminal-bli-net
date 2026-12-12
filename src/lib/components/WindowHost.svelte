@@ -4,7 +4,7 @@
 	import type { OsApiClass } from '$lib/os/os-api.svelte';
 	import type { TerminalFS } from '$lib/terminalos';
 	import { setAppContext, type WindowHandle } from '$lib/os/os-context';
-	import { resolveWindow } from '$lib/os/window-host';
+	import { invalidateWindow, resolveWindow } from '$lib/os/window-host';
 	import { createAppStorage, createCleanupRegistry } from '$lib/os/app-services';
 	import { pageVisibility } from '$lib/os/page-visibility.svelte';
 
@@ -38,7 +38,11 @@
 	// so a window close tears down whatever the app registered even if the
 	// component forgot its own onDestroy.
 	const cleanup = createCleanupRegistry();
-	onDestroy(() => cleanup.run());
+	onDestroy(() => {
+		cleanup.run();
+		// Prefix windows can mint a new cache key for every document opened.
+		invalidateWindow(win.id);
+	});
 
 	setAppContext({
 		get os() {

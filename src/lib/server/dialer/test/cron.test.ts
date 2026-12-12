@@ -60,3 +60,30 @@ describe('dialerNightly', () => {
 		expect(row?.minutes_today).toBe(0);
 	});
 });
+
+it('batches orphan checks and preserves referenced and in-flight objects', async () => {
+	const db = env.DIALER_DB;
+	const id = await db.prepare('SELECT id FROM files WHERE canon = 1 LIMIT 1').first<string>('id');
+	await db.prepare('UPDATE files SET r2_key = ?1 WHERE id = ?2').bind('kept', id).run();
+	const removed: string[][] = [];
+	const old = new Date(0);
+	const bucket = {
+		list: async () => ({
+			objects: [
+				{ key: 'kept', uploaded: old },
+				{ key: 'fresh', uploaded: new Date() },
+				...Array.from({ length: 100 }, (_, i) => ({ key: 'lost-' + i, uploaded: old }))
+			],
+			truncated: false
+		}),
+		delete: async (keys: string[]) => {
+			removed.push(keys);
+		}
+	} as unknown as R2Bucket;
+	try {
+		await dialerNightly({ DIALER_DB: db, DIALER_FILES: bucket });
+		expect(removed).toEqual([Array.from({ length: 100 }, (_, i) => 'lost-' + i)]);
+	} finally {
+		await db.prepare('UPDATE files SET r2_key = NULL WHERE id = ?1').bind(id).run();
+	}
+});

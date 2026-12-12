@@ -17,7 +17,7 @@ const TEST_SECRET = 'test-hmac-secret-key-1234';
 const DEFAULT_PARAMS: ComposeReminderParams = {
 	showName: 'M*A*S*H',
 	characterName: 'Hawkeye',
-	characterPrompt: 'greeting": "Well, hello there. Pull up a martini, soldier." voice: sardonic',
+	characterGreeting: 'Well, hello there. Pull up a martini, soldier.',
 	signedReplyAddr: 'unsub+0123456789abcdefghijklmnopqrstuv@bli.net',
 	nextAirTime: '7:00 PM EST'
 };
@@ -33,9 +33,16 @@ describe('composeReminder', () => {
 		expect(subject).toContain('Hawkeye');
 	});
 
-	it('body includes the character greeting from the prompt', () => {
+	it('body includes the character greeting from the catalog', () => {
 		const { body } = composeReminder(DEFAULT_PARAMS);
 		expect(body).toContain('Well, hello there. Pull up a martini, soldier.');
+	});
+
+	it('keeps apostrophes and quotes in catalog greetings', () => {
+		const characterGreeting = `It's me, "Hawkeye".`;
+		expect(composeReminder({ ...DEFAULT_PARAMS, characterGreeting }).body).toContain(
+			characterGreeting
+		);
 	});
 
 	it('body includes the air time', () => {
@@ -48,10 +55,10 @@ describe('composeReminder', () => {
 		expect(body).toContain('M*A*S*H');
 	});
 
-	it('falls back to a generic greeting when prompt has no greeting field', () => {
+	it('falls back to a generic greeting when the greeting is empty', () => {
 		const params: ComposeReminderParams = {
 			...DEFAULT_PARAMS,
-			characterPrompt: 'Just a plain prompt with no greeting key.'
+			characterGreeting: ''
 		};
 		const { body } = composeReminder(params);
 		expect(body).toContain("Hey there, it's Hawkeye.");

@@ -74,9 +74,9 @@
 
 		<div class="btn-row">
 			<button class="btn" onclick={onclose}>◂ KEEP BROWSING</button>
-			<button class="btn primary" data-testid="store-leave" onclick={onleave}
-				>▸ LEAVE THE STORE</button
-			>
+			<button class="btn primary" data-testid="store-leave" onclick={onleave}>
+				▸ LEAVE THE STORE
+			</button>
 		</div>
 	</div>
 </div>

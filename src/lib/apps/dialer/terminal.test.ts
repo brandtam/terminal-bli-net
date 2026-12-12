@@ -74,6 +74,21 @@ describe('TerminalBuffer', () => {
 		expect(term.toText()).toBe('ONE\nTWO\n');
 	});
 
+	it('preserves pending text across partial drains, appends and clears', () => {
+		const term = new TerminalBuffer();
+		term.printLines(Array.from({ length: 30 }, () => 'x'.repeat(40)));
+		term.tick(1100);
+		term.print('last');
+		term.skip();
+		expect(term.toText()).toBe(('x'.repeat(40) + '\n').repeat(30) + 'last\n');
+		term.print('discard');
+		term.tick(2);
+		term.clear();
+		term.print('new');
+		term.skip();
+		expect(term.toText()).toBe('new\n');
+	});
+
 	it('keeps color runs coalesced per line', () => {
 		const term = new TerminalBuffer();
 		term.print('{Y}ab{/}cd');

@@ -20,16 +20,22 @@ function fakeCounterDb(startAt = 0) {
 	} as unknown as D1Database;
 }
 
-const LIVE = { DIALER_MODERATION: 'live', ANTHROPIC_API_KEY: 'k' };
+const LIVE = { DIALER_MODERATION: 'live', ANTHROPIC_API_KEY: 'k', DIALER_DB: fakeCounterDb() };
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 });
 
 describe('moderationMode', () => {
-	it('defaults to open — no switch, no LLM calls', () => {
-		expect(moderationMode({})).toBe('open');
-		expect(moderationMode({ DIALER_MODERATION: 'nonsense' })).toBe('open');
+	it('defaults to hold — no switch, no LLM calls', () => {
+		expect(moderationMode({})).toBe('hold');
+		expect(moderationMode({ DIALER_MODERATION: 'nonsense' })).toBe('hold');
+	});
+
+	it('disallows open in production', () => {
+		vi.stubEnv('DEV', false);
+		expect(moderationMode({ DIALER_MODERATION: 'open' })).toBe('hold');
 	});
 
 	it('recognises live and hold, forgiving case and whitespace', () => {
@@ -39,10 +45,12 @@ describe('moderationMode', () => {
 });
 
 describe('moderateText', () => {
-	it('open mode (the default) publishes without calling the API', async () => {
+	it('explicit development open mode publishes without calling the API', async () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal('fetch', fetchMock);
-		expect(await moderateText({ ANTHROPIC_API_KEY: 'k' }, 'BBS post', 'hello')).toBe('ok');
+		expect(
+			await moderateText({ DIALER_MODERATION: 'open', ANTHROPIC_API_KEY: 'k' }, 'BBS post', 'hello')
+		).toBe('ok');
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
@@ -103,6 +111,13 @@ describe('moderateText', () => {
 		expect(await moderateText(junk, 'BBS post', 'x')).toBe('ok');
 	});
 
+	it('holds live reviews without a counter', async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		expect(await moderateText({ ...LIVE, DIALER_DB: undefined }, 'post', 'x')).toBe('unavailable');
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it('a broken counter fails closed, not open', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(anthropicReply('OK')));
 		const db = {
@@ -116,7 +131,9 @@ describe('moderateText', () => {
 	it('bounds the input it sends and never streams', async () => {
 		const fetchMock = vi.fn().mockResolvedValue(anthropicReply('OK'));
 		vi.stubGlobal('fetch', fetchMock);
-		await moderateText(LIVE, 'BBS post', 'y'.repeat(100_000));
+		expect(await moderateText(LIVE, 'BBS post', 'y'.repeat(100_000))).toBe('unavailable');
+		expect(fetchMock).not.toHaveBeenCalled();
+		await moderateText(LIVE, 'BBS post', 'y'.repeat(6000));
 
 		const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
 		expect(body.messages[0].content.length).toBeLessThan(7_000);

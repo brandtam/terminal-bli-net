@@ -61,38 +61,35 @@ export type ApiResult<T> = { ok: true; value: T } | { ok: false; error: ApiError
  * never strand a caller on a wait screen. */
 export const REQUEST_TIMEOUT_MS = 15_000;
 
-async function request<T>(
+function request<T>(
 	path: string,
 	init: { method?: string; token?: string; body?: unknown } = {}
 ): Promise<ApiResult<T>> {
-	// A plain AbortController + setTimeout (not AbortSignal.timeout) so fake
-	// timers can drive the deadline in tests. The signal also covers the body
-	// read, so the timer lives until the response is fully consumed.
-	const abort = new AbortController();
-	const deadline = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
-	try {
-		let response: Response;
-		try {
-			response = await fetch(`/api/dialer/${path}`, {
+	return send(
+		(signal) =>
+			fetch(`/api/dialer/${path}`, {
 				method: init.method ?? 'GET',
 				headers: {
 					...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
 					...(init.token ? { Authorization: `Bearer ${init.token}` } : {})
 				},
 				...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-				signal: abort.signal
-			});
-		} catch {
-			return { ok: false, error: { kind: 'local' } };
-		}
+				signal
+			}),
+		(response) => response.json() as Promise<T>
+	);
+}
 
-		if (response.ok) {
-			try {
-				return { ok: true, value: (await response.json()) as T };
-			} catch {
-				return { ok: false, error: { kind: 'local' } };
-			}
-		}
+// Keep the deadline active through body decoding, including binary downloads.
+async function send<T>(
+	fetchResponse: (signal: AbortSignal) => Promise<Response>,
+	decode: (response: Response) => Promise<T>
+): Promise<ApiResult<T>> {
+	const abort = new AbortController();
+	const deadline = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+	try {
+		const response = await fetchResponse(abort.signal);
+		if (response.ok) return { ok: true, value: await decode(response) };
 		if (response.status === 401) return { ok: false, error: { kind: 'no-carrier' } };
 		if (response.status >= 500) return { ok: false, error: { kind: 'local' } };
 
@@ -103,6 +100,8 @@ async function request<T>(
 			// keep the fallback
 		}
 		return { ok: false, error: { kind: 'refused', message } };
+	} catch {
+		return { ok: false, error: { kind: 'local' } };
 	} finally {
 		clearTimeout(deadline);
 	}
@@ -124,6 +123,10 @@ export async function probeLine(
 	const result = await request(`boards/${board}/topics`, { token });
 	if (result.ok) return token ? 'session' : 'login';
 	return result.error.kind === 'no-carrier' ? 'login' : 'local';
+}
+
+export function socketTicket(board: string, token: string) {
+	return request<{ ticket: string }>(`boards/${board}/socket`, { method: 'POST', token });
 }
 
 export function login(handle: string, password: string): Promise<ApiResult<Session>> {
@@ -212,44 +215,22 @@ export type Downloaded = {
  * Download a file (spends one ratio credit server-side). Text answers JSON;
  * images answer raw PNG with the metadata riding an X-Dialer-File header.
  */
-export async function downloadFile(fileId: string, token: string): Promise<ApiResult<Downloaded>> {
-	const abort = new AbortController();
-	const deadline = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
-	try {
-		let response: Response;
-		try {
-			response = await fetch(`/api/dialer/files/${fileId}`, {
+export function downloadFile(fileId: string, token: string): Promise<ApiResult<Downloaded>> {
+	return send<Downloaded>(
+		(signal) =>
+			fetch(`/api/dialer/files/${fileId}`, {
 				headers: { Authorization: `Bearer ${token}` },
-				signal: abort.signal
-			});
-		} catch {
-			return { ok: false, error: { kind: 'local' } };
-		}
-		if (!response.ok) {
-			if (response.status === 401) return { ok: false, error: { kind: 'no-carrier' } };
-			if (response.status >= 500) return { ok: false, error: { kind: 'local' } };
-			let message = 'REFUSED';
-			try {
-				message = ((await response.json()) as { message?: string }).message ?? message;
-			} catch {
-				// keep the fallback
-			}
-			return { ok: false, error: { kind: 'refused', message } };
-		}
-		try {
+				signal
+			}),
+		async (response) => {
 			if (response.headers.get('Content-Type')?.includes('image/png')) {
-				const meta = JSON.parse(response.headers.get('X-Dialer-File') ?? '') as LiveFile;
-				const blob = await response.blob();
-				return { ok: true, value: { file: meta, body: null, imageBlob: blob } };
+				const file = JSON.parse(response.headers.get('X-Dialer-File') ?? '') as LiveFile;
+				return { file, body: null, imageBlob: await response.blob() };
 			}
 			const data = (await response.json()) as { file: LiveFile; body: string };
-			return { ok: true, value: { file: data.file, body: data.body, imageBlob: null } };
-		} catch {
-			return { ok: false, error: { kind: 'local' } };
+			return { file: data.file, body: data.body, imageBlob: null };
 		}
-	} finally {
-		clearTimeout(deadline);
-	}
+	);
 }
 
 export function uploadTextFile(

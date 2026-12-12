@@ -1,3 +1,4 @@
+import '../../../../vitest-shims/dialer';
 import { describe, it, expect } from 'vitest';
 import {
 	canonFiles,
@@ -1414,5 +1415,38 @@ describe('content hygiene (all canon systems)', () => {
 				}
 			}
 		}
+	});
+});
+
+describe('BBS transition boundary', () => {
+	const system = RUSTY_DISKETTE;
+	const base = connect(system, { mode: 'online', sessionHandle: 'TEST' }).state;
+	it('keeps decimal selection and UTF-16 editing semantics', () => {
+		const files: MachineState = { ...base, files: [WALK_FILE], screen: { id: 'files' } };
+		for (const entry of ['0', '00', '+1', '1.0', '１', '4294967297', '1e0']) {
+			const result = step({ ...files, entry }, 'Enter', system);
+			expect(result.state.screen.id).toBe('files');
+			expect(result.prints).toEqual([entry, '{R}NO SUCH FILE.{/}']);
+		}
+		expect(step({ ...files, entry: '0001' }, 'Enter', system).requests).toEqual([
+			{ kind: 'download', fileId: WALK_FILE.id }
+		]);
+		const draft: MachineState = {
+			...base,
+			screen: { id: 'upload-body', name: 'A.TXT', lines: [] },
+			entry: '\ud800'
+		};
+		expect(step(draft, 'Enter', system).state.screen).toEqual({
+			...draft.screen,
+			lines: ['\ud800']
+		});
+	});
+	it('ignores stale uploads but still processes a lost connection when fetching posts', () => {
+		const menu: MachineState = { ...base, screen: { id: 'menu' } };
+		expect(deliver(menu, { kind: 'upload', result: 'local' }, system)).toEqual({
+			state: menu,
+			prints: []
+		});
+		expect(deliver(menu, { kind: 'posts', result: 'local' }, system).state.mode).toBe('local');
 	});
 });

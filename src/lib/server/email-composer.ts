@@ -62,7 +62,7 @@ export function extractUnsubscribeToken(signedAddr: string): string | null {
 export interface ComposeReminderParams {
 	showName: string;
 	characterName: string;
-	characterPrompt: string;
+	characterGreeting: string;
 	signedReplyAddr: string;
 	nextAirTime: string;
 }
@@ -77,12 +77,9 @@ export function composeReminder(params: ComposeReminderParams): {
 	body: string;
 	headers: Record<string, string>;
 } {
-	const { showName, characterName, characterPrompt, signedReplyAddr, nextAirTime } = params;
+	const { showName, characterName, characterGreeting, signedReplyAddr, nextAirTime } = params;
 
-	// Extract a greeting cue from the prompt — look for text after "greeting"
-	// in the character prompt, or fall back to a generic opener.
-	const greetingMatch = characterPrompt.match(/greeting["']?\s*:\s*["'](.+?)["']/i);
-	const greeting = greetingMatch ? greetingMatch[1] : `Hey there, it's ${characterName}.`;
+	const greeting = characterGreeting || `Hey there, it's ${characterName}.`;
 
 	const subject = `${showName} is on the air soon — ${characterName}`;
 

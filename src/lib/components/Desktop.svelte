@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { dev, version } from '$app/env';
 	import { onMount, onDestroy } from 'svelte';
 	import { saveWindows } from '$lib/persistence';
 	import { OsApiClass } from '$lib/os/os-api.svelte';
@@ -14,7 +15,7 @@
 		RECORDINGS_ID,
 		TRASH_ID
 	} from '$lib/terminalos';
-	import type { FsFile, FsNode, FsAlias } from '$lib/terminalos';
+	import type { FsNode, FsAlias } from '$lib/terminalos';
 	import { createFolderView } from '$lib/terminalos';
 	import { resolveWindow } from '$lib/os/window-host';
 	import Window from './Window.svelte';
@@ -29,7 +30,7 @@
 	import { getAppIconKind, getAppIconSprite } from '$lib/terminalos/apps/app-install';
 	import { matchWindow } from '$lib/terminalos/apps/app-catalog';
 	import { vcrPrefs } from '$lib/apps/vcr/vcr-prefs.svelte';
-	import { openFilesystemNode } from '$lib/os/filesystem-open';
+	import { openFilesystemNode, resolveFilesystemNode } from '$lib/os/filesystem-open';
 	import {
 		canDragFilesystemNode,
 		canDropFilesystemNode,
@@ -52,6 +53,7 @@
 	let { turnstileSiteKey = '' }: { turnstileSiteKey?: string } = $props();
 
 	let booted = $state(false);
+	let diskUnavailable = $state(false);
 	let os = $state<OsApiClass>(undefined!);
 	let terminalFs = $state<TerminalFS>(undefined!);
 
@@ -61,52 +63,17 @@
 	let desktopDropActive = $state(false);
 	let trashDropActive = $state(false);
 
-	function resolveAliasSync(node: FsNode, seen: readonly string[] = []): FsNode | null {
-		if (node.kind !== 'alias') return null;
-		const alias = node as FsAlias;
-		if (seen.includes(alias.id)) return null;
-		const visited = [...seen, alias.id];
-		const target = terminalFs.peekNode(alias.target.nodeId);
-		if (!target) return null;
-		if (target.kind === 'alias') return resolveAliasSync(target, visited);
-		return target;
-	}
+	const lookupAlias = (alias: FsAlias) => terminalFs.peekNode(alias.target.nodeId) ?? null;
 
 	function openDesktopNode(node: FsNode) {
 		openFilesystemNode(node, {
-			resolveAlias: (alias) => resolveAliasSync(alias),
+			resolveAlias: lookupAlias,
 			openFolder: (folder) => {
 				os.openFolder(folder.id);
 			},
 			launchApp: (appId) => os.launchApp(appId),
 			openDocument: (file) => os.openDocument(file)
 		});
-	}
-
-	function desktopIconKind(node: FsNode): string {
-		if (node.kind === 'alias') {
-			const target = resolveAliasSync(node);
-			if (target) return desktopIconKind(target);
-			return 'doc';
-		}
-		if (node.kind === 'file') {
-			const file = node as FsFile;
-			if (file.appId) return getAppIconKind(file.appId);
-			return 'doc';
-		}
-		return 'doc';
-	}
-
-	// App-supplied sprite (manifest iconSprite); wins over the kind in PixelIcon.
-	function desktopIconSprite(node: FsNode): string[] | undefined {
-		if (node.kind === 'alias') {
-			const target = resolveAliasSync(node);
-			return target ? desktopIconSprite(target) : undefined;
-		}
-		if (node.kind === 'file' && (node as FsFile).appId) {
-			return getAppIconSprite((node as FsFile).appId!);
-		}
-		return undefined;
 	}
 
 	let deskCtxNode = $state<FsNode | null>(null);
@@ -276,18 +243,28 @@
 		if (file) os.openWindow(`textedit:${file.id}`);
 	}
 
+	let disposed = false;
+	let skipBoot = $state<(() => void) | undefined>();
 	onMount(async () => {
+		performance.mark('terminal-desktop-mount');
 		const bootStart = Date.now();
 
 		// Open filesystem
 		// Bodies persist to IndexedDB (blob bytes), nodes to localStorage (the
 		// manifest). Backup round-trips blobs as base64, so this is safe to wire
 		// before any app writes a blob.
-		const fs = await TerminalFS.open(new LocalStorageManifestStore(), new IndexedDBBodyStore());
+		let fs: TerminalFS;
+		try {
+			fs = await TerminalFS.open(new LocalStorageManifestStore(), new IndexedDBBodyStore());
+		} catch {
+			diskUnavailable = true;
+			return;
+		}
+		if (disposed) return fs.destroy();
 		terminalFs = fs;
 
 		// Create OS API
-		os = new OsApiClass(fs);
+		os = new OsApiClass(fs, dev ? undefined : version);
 
 		// Seed the first-run note (notes live as files; the filesystem is the
 		// source of truth, so there is no manager cache to initialize).
@@ -300,17 +277,26 @@
 		// Initialize OsApi (fetches API data, restores windows, starts clock, keyboard shortcuts)
 		await os.init();
 
-		// Ensure minimum boot time for retro boot ceremony (matches smiley rotation)
-		const elapsed = Date.now() - bootStart;
-		if (elapsed < 2400) {
-			await new Promise((resolve) => setTimeout(resolve, 2400 - elapsed));
+		// Only the first visit waits for the smiley rotation.
+		const remaining = 2400 - (Date.now() - bootStart);
+		if (os.firstVisit && remaining > 0) {
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, remaining);
+				skipBoot = () => {
+					clearTimeout(timer);
+					resolve();
+				};
+			});
+			skipBoot = undefined;
 		}
-
+		if (disposed) return;
 		booted = true;
 	});
 
 	onDestroy(() => {
-		if (booted) os.destroy();
+		disposed = true;
+		skipBoot?.();
+		os?.destroy();
 		desktopView?.destroy();
 		terminalFs?.destroy();
 	});
@@ -383,7 +369,24 @@
 	});
 </script>
 
-<BootScreen visible={!booted} />
+{#if diskUnavailable}
+	<div class="mobile-fallback" role="alert">
+		<h1>Terminal HD could not open</h1>
+		<div class="mobile-body">
+			<p>
+				Check that browser storage is enabled, then retry. Terminal left your existing disk in
+				place.
+			</p>
+			<p>
+				Keep this site's data until you have a recovery copy. Clearing it removes your files and
+				recordings.
+			</p>
+			<button onclick={() => window.location.reload()}>Retry</button>
+		</div>
+	</div>
+{:else if !booted || os.firstVisit}
+	<BootScreen visible={!booted} onSkip={skipBoot} />
+{/if}
 
 {#if booted}
 	{#if os.isMobile}
@@ -459,6 +462,8 @@
 
 				<div class="desktop-icons right">
 					{#each desktopView?.items ?? [] as node (node.id)}
+						{@const iconTarget = resolveFilesystemNode(node, lookupAlias)}
+						{@const iconApp = iconTarget?.kind === 'file' ? iconTarget.appId : undefined}
 						<DesktopIcon
 							label={node.name}
 							alias={node.kind === 'alias'}
@@ -472,7 +477,10 @@
 							ondragstart={(e) => handleDesktopDragStart(e, node)}
 							ondragend={clearDropTarget}
 						>
-							<PixelIcon kind={desktopIconKind(node)} sprite={desktopIconSprite(node)} />
+							<PixelIcon
+								kind={iconApp ? getAppIconKind(iconApp) : 'doc'}
+								sprite={iconApp ? getAppIconSprite(iconApp) : undefined}
+							/>
 						</DesktopIcon>
 					{/each}
 					<DesktopIcon
@@ -586,8 +594,10 @@
 												onclick={() => {
 													os.dismissAlert();
 													b.action?.();
-												}}>{b.label}</button
+												}}
 											>
+												{b.label}
+											</button>
 										{/each}
 									</div>
 								{/if}

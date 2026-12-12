@@ -1,6 +1,6 @@
 import { getSlotIndex } from '$lib/schedule';
 import type { PublicContentCatalog } from './content-catalog';
-import type { ChannelSlot, GroupMeta, PublicBot } from '$lib/types';
+import type { PublicBot } from '$lib/types';
 
 export interface ReminderSubscriber {
 	email: string;
@@ -17,26 +17,6 @@ export interface ReminderCandidate {
 	characterGreeting: string;
 	nextAirTime: string;
 	slotKey: string;
-}
-
-function findShow(catalog: PublicContentCatalog, showSlug: string): GroupMeta | undefined {
-	return catalog.groups.find((show) => show.slug === showSlug && show.active);
-}
-
-function findBot(catalog: PublicContentCatalog, showSlug: string): PublicBot | undefined {
-	return catalog.bots.find((bot) => bot.group === showSlug);
-}
-
-function findSlot(
-	catalog: PublicContentCatalog,
-	showSlug: string,
-	slotIndex: number
-): ChannelSlot | null {
-	for (const channel of catalog.channels) {
-		const slot = channel.schedule[slotIndex];
-		if (slot?.showSlug === showSlug) return slot;
-	}
-	return null;
 }
 
 function localDateKey(date: Date, timezone: string): string {
@@ -77,26 +57,48 @@ export function buildReminderCandidates(
 	const target = new Date(now.getTime() + leadMinutes * 60_000);
 	const candidates: ReminderCandidate[] = [];
 
-	for (const subscriber of subscribers) {
-		const slotIndex = getSlotIndex(target, subscriber.timezone);
-		const dateKey = localDateKey(target, subscriber.timezone);
-		const nextAirTime = formatSlotStart(slotIndex, target, subscriber.timezone);
+	const shows = new Map(
+		catalog.groups.filter((show) => show.active).map((show) => [show.slug, show])
+	);
+	const bots = new Map<string, PublicBot>();
+	for (const bot of catalog.bots) {
+		if (!bots.has(bot.group)) bots.set(bot.group, bot);
+	}
 
-		for (const showSlug of subscriber.showSubscriptions) {
-			const show = findShow(catalog, showSlug);
-			const bot = findBot(catalog, showSlug);
-			const slot = findSlot(catalog, showSlug, slotIndex);
-			if (!show || !bot || !slot) continue;
+	// A scan has one target instant. Reuse the formatted slot across subscribers in each zone.
+	const zones = new Map<string, { airing: Set<string>; nextAirTime: string; key: string }>();
+	for (const { email, timezone, showSubscriptions } of subscribers) {
+		let slot = zones.get(timezone);
+		if (!slot) {
+			const index = getSlotIndex(target, timezone);
+			const airing = new Set<string>();
+			for (const channel of catalog.channels) {
+				const show = channel.schedule[index];
+				if (show) airing.add(show.showSlug);
+			}
+			slot = {
+				airing,
+				nextAirTime: formatSlotStart(index, target, timezone),
+				key: `${timezone}:${localDateKey(target, timezone)}:${index}`
+			};
+			zones.set(timezone, slot);
+		}
+
+		for (const showSlug of showSubscriptions) {
+			if (!slot.airing.has(showSlug)) continue;
+			const show = shows.get(showSlug);
+			const bot = bots.get(showSlug);
+			if (!show || !bot) continue;
 
 			candidates.push({
-				email: subscriber.email,
-				timezone: subscriber.timezone,
+				email,
+				timezone,
 				showSlug,
 				showName: show.name,
 				characterName: bot.name,
 				characterGreeting: bot.greeting,
-				nextAirTime,
-				slotKey: `${subscriber.timezone}:${dateKey}:${slotIndex}:${showSlug}`
+				nextAirTime: slot.nextAirTime,
+				slotKey: `${slot.key}:${showSlug}`
 			});
 		}
 	}

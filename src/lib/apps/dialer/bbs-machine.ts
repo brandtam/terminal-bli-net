@@ -4,6 +4,25 @@ import { canonDateEpoch } from './content/seed';
 import { escapeMarkup, wrapText } from './terminal';
 import type { LiveFile, LivePost, LiveScore, LiveTopic } from './api';
 
+import init, {
+	menu,
+	Menu,
+	read_key,
+	Read,
+	listing,
+	Listing,
+	Draft,
+	edit,
+	Edit,
+	deliver as resolveDelivery,
+	shortcut,
+	Delivery
+} from '$lib/generated/dialer';
+
+// This module belongs to the lazy Dialer window. Initialize once before
+// exposing the synchronous machine API, including on the first call.
+await init();
+
 /**
  * The BBS session machine: pure `(state, input) → (state, prints, requests)`.
  * It owns everything between CONNECT and NO CARRIER — banners, login and
@@ -256,11 +275,25 @@ export function entryEcho(state: MachineState): string {
 	return inputKind(state) === 'masked' ? '*'.repeat(state.entry.length) : state.entry;
 }
 
+function keyCode(key: string): number {
+	return key.length === 1 ? key.charCodeAt(0) : 0;
+}
+
+// Preserve the JS input grammar. Keep Numbers wide until Rust has checked bounds.
+function selectListing(line: string, count: number, files: boolean, online: boolean) {
+	const number = line === '' ? -1 : /^\d+$/.test(line) ? Number(line) : NaN;
+	return {
+		action: listing(keyCode(line.toLowerCase()), number, count, files, online),
+		index: number - 1
+	};
+}
+
 /** Advance the session by one key. Pure — same inputs, same outputs. */
 export function step(state: MachineState, key: string, system: CanonSystem): StepResult {
 	if (inputKind(state) !== 'keys') return lineStep(state, key, system);
 
 	const k = key.toLowerCase();
+	const code = keyCode(k);
 	const s = state.screen;
 
 	switch (s.id) {
@@ -272,36 +305,50 @@ export function step(state: MachineState, key: string, system: CanonSystem): Ste
 			// The Back Room listens to everything typed at the menu — the code
 			// word opens the gate even though it never appears in any listing.
 			const listening = withMenuKeys(state, key);
-			if (system.backRoom && listening.menuKeys.endsWith(system.backRoom.codeWord.toLowerCase())) {
+			const gate =
+				!!system.backRoom && listening.menuKeys.endsWith(system.backRoom.codeWord.toLowerCase());
+			const action = menu(code, state.mode === 'online', gate, !!system.door, !!system.live);
+			if (action === Menu.Gate) {
 				return to({ ...listening, menuKeys: '' }, { id: 'backroom-gate' }, [
 					'',
-					system.backRoom.gate
+					system.backRoom!.gate
 				]);
 			}
-			if (k === 'm') return openBoards(listening, system);
-			if (k === 'f') return openFiles(listening, system);
-			if (k === 'd' && system.door) {
-				return to(listening, { id: 'door', room: 0 }, [
-					'',
-					system.door.intro,
-					system.door.rooms[0].body
-				]);
+			if (action === Menu.Sections)
+				return to(listening, { id: 'sections' }, renderSections(system, listening));
+			if (action === Menu.FetchTopics)
+				return {
+					state: { ...listening, screen: { id: 'sections-wait' } },
+					prints: ['{W}PULLING THE BOARDS...{/}'],
+					requests: [{ kind: 'topics' }]
+				};
+			if (action === Menu.Files) {
+				const stocked = { ...listening, files: canonFiles(system) };
+				return to(stocked, { id: 'files' }, renderFiles(stocked));
 			}
-			if (k === 'w' && system.live) return { state: listening, prints: renderWho(listening) };
-			if (k === 'c' && system.live) {
-				if (listening.mode === 'local') {
-					return { state: listening, prints: ['{R}CHAT NEEDS A LIVE LINE. (LOCAL MODE){/}'] };
-				}
-				return to(listening, { id: 'chat' }, renderChatIntro(listening));
+			if (action === Menu.FetchFiles)
+				return {
+					state: { ...listening, screen: { id: 'files-wait' } },
+					prints: ['{W}READING THE DRIVE...{/}'],
+					requests: [{ kind: 'files' }]
+				};
+			if (action === Menu.Door) {
+				const door = system.door!;
+				return to(listening, { id: 'door', room: 0 }, ['', door.intro, door.rooms[0].body]);
 			}
-			if (k === 'y') {
+			if (action === Menu.Who) return { state: listening, prints: renderWho(listening) };
+			if (action === Menu.OfflineChat) {
+				return { state: listening, prints: ['{R}CHAT NEEDS A LIVE LINE. (LOCAL MODE){/}'] };
+			}
+			if (action === Menu.Chat) return to(listening, { id: 'chat' }, renderChatIntro(listening));
+			if (action === Menu.Yell) {
 				return {
 					state: { ...listening, screen: { id: 'yell-wait' } },
 					prints: ['', '{W}YOU YELL FOR THE SYSOP. SOMEWHERE, A CHAIR CREAKS...{/}'],
 					requests: [{ kind: 'yell' }]
 				};
 			}
-			if (k === 'g')
+			if (action === Menu.Hangup)
 				return {
 					state: { ...listening, screen: { id: 'ended' } },
 					prints: renderGoodbye(),
@@ -318,23 +365,24 @@ export function step(state: MachineState, key: string, system: CanonSystem): Ste
 		}
 
 		case 'read': {
-			const posts = state.posts ?? [];
-			if (k === 'q')
+			const action = read_key(code, s.post, state.posts?.length ?? 0, state.mode === 'online');
+			if (action === Read.Topics)
 				return to(
 					state,
 					{ id: 'topics', section: s.section },
 					renderTopics(system, state, s.section)
 				);
-			if (k === 'n' && s.post < posts.length - 1) {
+			if (action === Read.Next) {
 				const screen: Screen = { ...s, post: s.post + 1 };
 				return to(state, screen, renderRead(state, screen));
 			}
-			if (k === 'n') return { state, prints: ['{W}END OF TOPIC -- [Q] BACK TO TOPICS{/}'] };
-			if (k === 'p' && s.post > 0) {
+			if (action === Read.End)
+				return { state, prints: ['{W}END OF TOPIC -- [Q] BACK TO TOPICS{/}'] };
+			if (action === Read.Previous) {
 				const screen: Screen = { ...s, post: s.post - 1 };
 				return to(state, screen, renderRead(state, screen));
 			}
-			if (k === 'r' && state.mode === 'online') {
+			if (action === Read.Reply) {
 				const screen: Screen = {
 					id: 'compose-body',
 					section: s.section,
@@ -465,9 +513,12 @@ function lineStep(state: MachineState, key: string, system: CanonSystem): StepRe
 		// commands act on the keypress like every single-key screen — [Q]
 		// muscle memory must not wait for Enter. A number in progress disables
 		// the shortcut.
-		const instant =
-			state.screen.id === 'topics' ? /^[pq]$/i : state.screen.id === 'files' ? /^[qu]$/i : null;
-		if (instant && state.entry === '' && instant.test(key)) {
+		const id = state.screen.id;
+		if (
+			(id === 'topics' || id === 'files') &&
+			state.entry === '' &&
+			shortcut(keyCode(key.toLowerCase()), id === 'files')
+		) {
 			return submitLine(state, key.toLowerCase(), system);
 		}
 		return { state: { ...state, entry: state.entry + key }, prints: [] };
@@ -582,26 +633,34 @@ function submitLine(state: MachineState, line: string, system: CanonSystem): Ste
 		}
 
 		case 'topics': {
-			if (!line) return ignore(state);
-			const command = line.toLowerCase();
-			if (command === 'q') return to(state, { id: 'sections' }, renderSections(system, state));
-			if (command === 'p') {
-				if (state.mode === 'local') {
-					return { state, prints: ['{R}POSTING NEEDS A LIVE LINE. (LOCAL MODE){/}'] };
-				}
+			const list = sectionTopics(state, system, s.section);
+			const { action, index } = selectListing(line, list.length, false, state.mode === 'online');
+			if (action === Listing.Ignore) return ignore(state);
+			if (action === Listing.Back)
+				return to(state, { id: 'sections' }, renderSections(system, state));
+			if (action === Listing.Offline) {
+				return { state, prints: ['{R}POSTING NEEDS A LIVE LINE. (LOCAL MODE){/}'] };
+			}
+			if (action === Listing.Create) {
 				return to(state, { id: 'compose-title', section: s.section }, [
 					'',
 					`{W}TOPIC TITLE (${TITLE_MIN}-${TITLE_MAX} CHARS), OR /A TO ABORT:{/}`
 				]);
 			}
-			const list = sectionTopics(state, system, s.section);
-			const index = /^\d+$/.test(command) ? Number(command) : NaN;
-			if (!Number.isInteger(index) || index < 1 || index > list.length) {
-				return { state, prints: ['{R}NO SUCH TOPIC.{/}'] };
+			if (action === Listing.Invalid) return { state, prints: ['{R}NO SUCH TOPIC.{/}'] };
+			const topicId = list[index].id;
+			const section = s.section;
+			if (action === Listing.Open) {
+				const stocked = { ...state, posts: canonPosts(system, topicId) };
+				const screen: Screen = { id: 'read', section, topicId, post: 0 };
+				return to(stocked, screen, renderRead(stocked, screen));
 			}
-			return openTopic(state, system, s.section, list[index - 1].id);
+			return {
+				state: { ...state, screen: { id: 'read-wait', section, topicId } },
+				prints: ['{W}FETCHING...{/}'],
+				requests: [{ kind: 'posts', topicId }]
+			};
 		}
-
 		case 'compose-title': {
 			if (line.toLowerCase() === '/a') {
 				return to(
@@ -623,54 +682,80 @@ function submitLine(state: MachineState, line: string, system: CanonSystem): Ste
 			return to(state, screen, renderComposeIntro());
 		}
 
-		case 'compose-body': {
-			const command = line.toLowerCase();
-			if (command === '/a') {
-				return abortCompose(state, system, s);
-			}
-			if (command === '/s') {
-				const body = s.lines.join('\n').trim();
-				if (!body) return { state, prints: ['{R}NOTHING TO SAVE.{/}'] };
-				const request: MachineRequest =
-					s.replyTo === null
-						? {
-								kind: 'submit-topic',
-								section: system.sections[s.section].slug,
-								title: s.title ?? '',
-								body
-							}
-						: { kind: 'submit-reply', topicId: s.replyTo, body };
+		case 'compose-body':
+		case 'upload-body': {
+			const draft =
+				s.id === 'upload-body' ? Draft.File : s.replyTo === null ? Draft.Topic : Draft.Reply;
+			// Avoid rebuilding the entire draft on every append.
+			const command = line.startsWith('/') ? line.slice(1).toLowerCase() : '';
+			const body = command === 's' ? s.lines.join('\n').trim() : '';
+			const action = edit(draft, keyCode(command), !!body);
+			if (action === Edit.Append)
+				return { state: { ...state, screen: { ...s, lines: [...s.lines, line] } }, prints: [] };
+			if (action === Edit.Empty) return { state, prints: ['{R}NOTHING TO SAVE.{/}'] };
+			if (s.id === 'upload-body') {
+				if (action === Edit.Abort)
+					return to(state, { id: 'files' }, [
+						'{Y}ABORTED. THE DRIVE THANKS YOU FOR THE SPACE.{/}',
+						...renderFiles(state)
+					]);
 				return {
-					state: { ...state, screen: { id: 'post-wait', compose: s } },
-					prints: ['{W}SAVING...{/}'],
-					requests: [request]
+					state: { ...state, screen: { id: 'upload-wait' } },
+					prints: ['{W}SENDING... THE DRIVE GRINDS APPRECIATIVELY.{/}'],
+					requests: [
+						{
+							kind: 'upload-text',
+							name: s.name,
+							fileKind: s.name.endsWith('.MD') ? 'md' : 'txt',
+							body
+						}
+					]
 				};
 			}
-			const screen: Screen = { ...s, lines: [...s.lines, line] };
-			return { state: { ...state, screen }, prints: [] };
+			if (action === Edit.Abort) return abortCompose(state, system, s);
+			const request: MachineRequest =
+				action === Edit.SubmitTopic
+					? {
+							kind: 'submit-topic',
+							section: system.sections[s.section].slug,
+							title: s.title ?? '',
+							body
+						}
+					: { kind: 'submit-reply', topicId: s.replyTo!, body };
+			return {
+				state: { ...state, screen: { id: 'post-wait', compose: s } },
+				prints: ['{W}SAVING...{/}'],
+				requests: [request]
+			};
 		}
-
 		case 'files': {
-			if (!line) return ignore(state);
-			const command = line.toLowerCase();
-			if (command === 'q') return to(state, { id: 'menu' }, renderMenu(system, state));
-			if (command === 'u') {
-				if (state.mode === 'local') {
-					return { state, prints: ['{R}UPLOADS NEED A LIVE LINE. (LOCAL MODE){/}'] };
-				}
+			const list = state.files ?? [];
+			const { action, index } = selectListing(line, list.length, true, state.mode === 'online');
+			if (action === Listing.Ignore) return ignore(state);
+			if (action === Listing.Back) return to(state, { id: 'menu' }, renderMenu(system, state));
+			if (action === Listing.Offline) {
+				return { state, prints: ['{R}UPLOADS NEED A LIVE LINE. (LOCAL MODE){/}'] };
+			}
+			if (action === Listing.Create) {
 				return to(state, { id: 'upload-kind' }, [
 					'',
 					'{W}UPLOAD WHAT? {*Y}[T]{/}{W}EXT FILE  {*Y}[I]{/}{W}MAGE  {*Y}[Q]{/}{W} NEVER MIND:{/}'
 				]);
 			}
-			const files = state.files ?? [];
-			const index = /^\d+$/.test(command) ? Number(command) : NaN;
-			if (!Number.isInteger(index) || index < 1 || index > files.length) {
-				return { state, prints: ['{R}NO SUCH FILE.{/}'] };
-			}
-			return openFile(state, system, index - 1);
-		}
 
+			const file = list[index];
+			if (action === Listing.Invalid || !file) return { state, prints: ['{R}NO SUCH FILE.{/}'] };
+			if (action === Listing.Open) {
+				const canon = system.files.find((f) => f.name === file.name);
+				if (!canon) return { state, prints: ['{R}NO SUCH FILE.{/}'] };
+				return to(state, { id: 'file-view', file: index }, renderCanonFileBody(canon, 'FILE AREA'));
+			}
+			return {
+				state: { ...state, screen: { id: 'file-dl-wait' } },
+				prints: [`{W}REQUESTING ${file.name}...{/}`],
+				requests: [{ kind: 'download', fileId: file.id }]
+			};
+		}
 		case 'upload-name': {
 			if (line.toLowerCase() === '/a') return to(state, { id: 'files' }, renderFiles(state));
 			const name = line.toUpperCase();
@@ -699,34 +784,6 @@ function submitLine(state: MachineState, line: string, system: CanonSystem): Ste
 				'{W}/S ALONE ON A LINE SAVES. /A ABORTS.{/}',
 				''
 			]);
-		}
-
-		case 'upload-body': {
-			const command = line.toLowerCase();
-			if (command === '/a') {
-				return to(state, { id: 'files' }, [
-					'{Y}ABORTED. THE DRIVE THANKS YOU FOR THE SPACE.{/}',
-					...renderFiles(state)
-				]);
-			}
-			if (command === '/s') {
-				const body = s.lines.join('\n').trim();
-				if (!body) return { state, prints: ['{R}NOTHING TO SAVE.{/}'] };
-				return {
-					state: { ...state, screen: { id: 'upload-wait' } },
-					prints: ['{W}SENDING... THE DRIVE GRINDS APPRECIATIVELY.{/}'],
-					requests: [
-						{
-							kind: 'upload-text',
-							name: s.name,
-							fileKind: s.name.endsWith('.MD') ? 'md' : 'txt',
-							body
-						}
-					]
-				};
-			}
-			const screen: Screen = { ...s, lines: [...s.lines, line] };
-			return { state: { ...state, screen }, prints: [] };
 		}
 
 		case 'chat': {
@@ -842,10 +899,16 @@ export function deliver(
 		}
 
 		case 'topics': {
-			if (response.result === 'local') return degrade(state, system);
-			if (response.result === 'no-carrier') return sessionDropped(state);
+			const action = resolveDelivery(
+				response.kind,
+				response.result,
+				state.screen.id === 'topics-refresh',
+				false
+			);
+			if (action === Delivery.Local) return degrade(state, system);
+			if (action === Delivery.Dropped) return sessionDropped(state);
 			const stocked = { ...state, topics: response.topics ?? [] };
-			if (state.screen.id === 'topics-refresh') {
+			if (action === Delivery.Topics && state.screen.id === 'topics-refresh') {
 				const section = state.screen.section;
 				return to(stocked, { id: 'topics', section }, renderTopics(system, stocked, section));
 			}
@@ -853,11 +916,17 @@ export function deliver(
 		}
 
 		case 'posts': {
-			if (response.result === 'local') return degrade(state, system);
-			if (response.result === 'no-carrier') return sessionDropped(state);
-			if (state.screen.id !== 'read-wait') return ignore(state);
+			const action = resolveDelivery(
+				response.kind,
+				response.result,
+				state.screen.id === 'read-wait',
+				!!response.posts?.length
+			);
+			if (action === Delivery.Local) return degrade(state, system);
+			if (action === Delivery.Dropped) return sessionDropped(state);
+			if (action === Delivery.Ignore || state.screen.id !== 'read-wait') return ignore(state);
 			const posts = response.posts ?? [];
-			if (posts.length === 0) {
+			if (action === Delivery.Gone) {
 				// The thread vanished between listing and reading (moderation).
 				return to(state, { id: 'topics', section: state.screen.section }, [
 					'{R}THAT THREAD IS GONE. THE SYSOP CLEANS UP OVERNIGHT.{/}'
@@ -874,13 +943,20 @@ export function deliver(
 		}
 
 		case 'submit': {
-			if (state.screen.id !== 'post-wait') return ignore(state);
-			const compose = state.screen.compose;
-			if (response.result === 'local') {
+			const compose = state.screen.id === 'post-wait' ? state.screen.compose : null;
+			const action = resolveDelivery(
+				response.kind,
+				response.result,
+				state.screen.id === 'post-wait',
+				compose?.replyTo != null
+			);
+			if (action === Delivery.Ignore || !compose) return ignore(state);
+
+			if (action === Delivery.Local) {
 				return degrade(state, system, ["{R}THE LINE CRACKLES. YOUR WORDS DIDN'T MAKE IT.{/}"]);
 			}
-			if (response.result === 'no-carrier') return sessionDropped(state);
-			if (response.result === 'refused') {
+			if (action === Delivery.Dropped) return sessionDropped(state);
+			if (action === Delivery.RestoreDraft) {
 				// Cooldown or validation: the draft survives, try /S again.
 				return to(state, compose, [
 					`{R}${response.message ?? 'REFUSED.'}{/}`,
@@ -888,16 +964,16 @@ export function deliver(
 				]);
 			}
 			const prints = response.held
-				? ['{Y}SAVED. THE SYSOP REVIEWS NEW MESSAGES OVERNIGHT.{/}']
+				? ['{Y}SAVED. HELD FOR REVIEW. THE SYSOP REVIEWS NEW MESSAGES OVERNIGHT WHEN AVAILABLE.{/}']
 				: ['{*G}POSTED. THE BOARD REMEMBERS.{/}'];
-			if (compose.replyTo !== null) {
+			if (action === Delivery.RefreshPosts) {
 				return {
 					state: {
 						...state,
-						screen: { id: 'read-wait', section: compose.section, topicId: compose.replyTo }
+						screen: { id: 'read-wait', section: compose.section, topicId: compose.replyTo! }
 					},
 					prints,
-					requests: [{ kind: 'posts', topicId: compose.replyTo }]
+					requests: [{ kind: 'posts', topicId: compose.replyTo! }]
 				};
 			}
 			return {
@@ -908,30 +984,42 @@ export function deliver(
 		}
 
 		case 'files': {
-			if (response.result === 'local') return degrade(state, system);
-			if (response.result === 'no-carrier') return sessionDropped(state);
+			const action = resolveDelivery(
+				response.kind,
+				response.result,
+				state.screen.id === 'files-wait',
+				false
+			);
+			if (action === Delivery.Local) return degrade(state, system);
+			if (action === Delivery.Dropped) return sessionDropped(state);
 			const stocked = { ...state, files: response.files ?? [] };
 			return to(stocked, { id: 'files' }, renderFiles(stocked));
 		}
 
 		case 'download': {
-			if (state.screen.id !== 'file-dl-wait') return ignore(state);
-			if (response.result === 'local') {
+			const action = resolveDelivery(
+				response.kind,
+				response.result,
+				state.screen.id === 'file-dl-wait',
+				!!response.file
+			);
+			if (action === Delivery.Ignore) return ignore(state);
+			if (action === Delivery.Local) {
 				return degrade(state, system, ['{R}THE TRANSFER DIED WITH THE LINE.{/}']);
 			}
-			if (response.result === 'no-carrier') return sessionDropped(state);
-			if (response.result === 'refused') {
+			if (action === Delivery.Dropped) return sessionDropped(state);
+			if (action === Delivery.Refused) {
 				return to(state, { id: 'files' }, [
 					`{R}${response.message ?? 'REFUSED.'}{/}`,
 					...renderFiles(state)
 				]);
 			}
 			const file = response.file;
-			if (!file) return to(state, { id: 'files' }, renderFiles(state));
+			if (action === Delivery.Files || !file) return to(state, { id: 'files' }, renderFiles(state));
 			const bodyLines =
 				file.kind === 'png'
 					? ['{C}[ IMAGE RECEIVED -- RENDERED ON YOUR SCREEN ]{/}']
-					: [renderDownloadedBody(file, response.body ?? '')];
+					: [renderBody(file.canon, response.body ?? '')];
 			return {
 				state: { ...state, screen: { id: 'files' } },
 				prints: [
@@ -947,22 +1035,30 @@ export function deliver(
 		}
 
 		case 'upload': {
-			if (state.screen.id !== 'upload-wait') return ignore(state);
-			if (response.result === 'local') {
+			const action = resolveDelivery(
+				response.kind,
+				response.result,
+				state.screen.id === 'upload-wait',
+				false
+			);
+			if (action === Delivery.Ignore) return ignore(state);
+			if (action === Delivery.Local) {
 				return degrade(state, system, ["{R}THE LINE CRACKLED. THE FILE DIDN'T MAKE IT.{/}"]);
 			}
-			if (response.result === 'no-carrier') return sessionDropped(state);
-			if (response.result === 'aborted') {
+			if (action === Delivery.Dropped) return sessionDropped(state);
+			if (action === Delivery.Aborted) {
 				return to(state, { id: 'files' }, ['{Y}NEVER MIND, THEN.{/}', ...renderFiles(state)]);
 			}
-			if (response.result === 'refused') {
+			if (action === Delivery.Refused) {
 				return to(state, { id: 'files' }, [
 					`{R}${response.message ?? 'REFUSED.'}{/}`,
 					...renderFiles(state)
 				]);
 			}
 			const prints = response.held
-				? ['{Y}RECEIVED. THE SYSOP REVIEWS NEW FILES OVERNIGHT -- CHECK BACK TOMORROW.{/}']
+				? [
+						'{Y}RECEIVED. THE SYSOP REVIEWS NEW FILES OVERNIGHT WHEN AVAILABLE. IMAGES AND LONG FILES NEED MANUAL REVIEW.{/}'
+					]
 				: ['{*G}RECEIVED. THE RATIO SMILES ON YOU: +3 CREDITS.{/}'];
 			// Refresh the listing so the caller sees their file (or doesn't, if held).
 			return {
@@ -973,13 +1069,19 @@ export function deliver(
 		}
 
 		case 'scores': {
-			if (state.screen.id !== 'door-score-wait') return ignore(state);
-			if (response.result === 'local') {
+			const action = resolveDelivery(
+				response.kind,
+				response.result,
+				state.screen.id === 'door-score-wait',
+				false
+			);
+			if (action === Delivery.Ignore) return ignore(state);
+			if (action === Delivery.Local) {
 				return degrade(state, system, [
 					'{R}THE SCOREKEEPER DROPPED OFF THE LINE. YOUR LEGEND STAYS LOCAL.{/}'
 				]);
 			}
-			if (response.result === 'no-carrier') return sessionDropped(state);
+			if (action === Delivery.Dropped) return sessionDropped(state);
 			return to(state, { id: 'menu' }, [
 				'',
 				...renderScores(system, response.scores ?? []),
@@ -999,8 +1101,10 @@ export function deliver(
 			const previous = state.online;
 			const stocked = { ...state, online: response.online };
 			if (state.screen.id !== 'chat') return { state: stocked, prints: [] };
-			const joined = response.online.filter((h) => !previous.includes(h));
-			const left = previous.filter((h) => !response.online.includes(h));
+			const before = new Set(previous);
+			const after = new Set(response.online);
+			const joined = response.online.filter((h) => !before.has(h));
+			const left = previous.filter((h) => !after.has(h));
 			return {
 				state: stocked,
 				prints: [
@@ -1055,40 +1159,8 @@ function leaveGate(state: MachineState, system: CanonSystem): StepResult {
 	return to(state, { id: 'login-handle' }, ['', '{W}HANDLE (OR "NEW" TO REGISTER):{/}']);
 }
 
-/** [M] from the menu: canon straight away, live boards fetch fresh first. */
-function openBoards(state: MachineState, system: CanonSystem): StepResult {
-	if (state.mode === 'local') {
-		return to(state, { id: 'sections' }, renderSections(system, state));
-	}
-	return {
-		state: { ...state, screen: { id: 'sections-wait' } },
-		prints: ['{W}PULLING THE BOARDS...{/}'],
-		requests: [{ kind: 'topics' }]
-	};
-}
-
 function enterSection(state: MachineState, system: CanonSystem, section: number): StepResult {
 	return to(state, { id: 'topics', section }, renderTopics(system, state, section));
-}
-
-/** Open a topic: canon threads read from memory, live ones fetch. */
-function openTopic(
-	state: MachineState,
-	system: CanonSystem,
-	section: number,
-	topicId: number
-): StepResult {
-	if (state.mode === 'local') {
-		const posts = canonPosts(system, topicId);
-		const stocked = { ...state, posts };
-		const screen: Screen = { id: 'read', section, topicId, post: 0 };
-		return to(stocked, screen, renderRead(stocked, screen));
-	}
-	return {
-		state: { ...state, screen: { id: 'read-wait', section, topicId } },
-		prints: ['{W}FETCHING...{/}'],
-		requests: [{ kind: 'posts', topicId }]
-	};
 }
 
 function abortCompose(
@@ -1106,35 +1178,6 @@ function abortCompose(
 		...prints,
 		...renderTopics(system, state, s.section)
 	]);
-}
-
-/** [F] from the menu: canon straight away, live boards fetch the real listing. */
-function openFiles(state: MachineState, system: CanonSystem): StepResult {
-	if (state.mode === 'local') {
-		const stocked = { ...state, files: canonFiles(system) };
-		return to(stocked, { id: 'files' }, renderFiles(stocked));
-	}
-	return {
-		state: { ...state, screen: { id: 'files-wait' } },
-		prints: ['{W}READING THE DRIVE...{/}'],
-		requests: [{ kind: 'files' }]
-	};
-}
-
-/** A file by listing index: local reads the canon body, online downloads (1 credit). */
-function openFile(state: MachineState, system: CanonSystem, index: number): StepResult {
-	const file = (state.files ?? [])[index];
-	if (!file) return { state, prints: ['{R}NO SUCH FILE.{/}'] };
-	if (state.mode === 'local') {
-		const canon = system.files.find((f) => f.name === file.name);
-		if (!canon) return { state, prints: ['{R}NO SUCH FILE.{/}'] };
-		return to(state, { id: 'file-view', file: index }, renderCanonFileBody(canon, 'FILE AREA'));
-	}
-	return {
-		state: { ...state, screen: { id: 'file-dl-wait' } },
-		prints: [`{W}REQUESTING ${file.name}...{/}`],
-		requests: [{ kind: 'download', fileId: file.id }]
-	};
 }
 
 /**
@@ -1271,8 +1314,12 @@ function renderMenu(system: CanonSystem, state: MachineState): string[] {
 
 function renderSections(system: CanonSystem, state: MachineState): string[] {
 	const lines = ['', '{*W}MESSAGE BOARDS{/}', ''];
+	const counts = new Map<string, number>();
+	for (const { section } of state.topics ?? []) {
+		counts.set(section, (counts.get(section) ?? 0) + 1);
+	}
 	system.sections.forEach((sec, i) => {
-		const count = sectionTopics(state, system, i).length;
+		const count = counts.get(sec.slug) ?? 0;
 		lines.push(`  {*Y}[${i + 1}]{/} ${sec.title.padEnd(28)} ${String(count).padStart(2)} topics`);
 	});
 	lines.push('', '{W}BOARD # OR [Q] FOR MAIN MENU:{/}');
@@ -1309,16 +1356,16 @@ function renderRead(state: MachineState, s: Extract<Screen, { id: 'read' }>): st
 		`{*W}${title}{/}  (${s.post + 1}/${posts.length})`,
 		`{C}FROM: ${escapeMarkup(post.author).padEnd(20)} DATE: ${formatEraDate(post.createdAt)}{/}`,
 		`{C}--------------------------------------------------------------------------{/}`,
-		renderBody(post),
+		renderBody(post.canon, post.body),
 		'',
 		`{W}[N]ext  [P]revious  ${reply}[Q] BACK TO TOPICS:{/}`
 	];
 }
 
 /** Canon bodies color themselves; caller text is escaped and hard-wrapped. */
-function renderBody(post: LivePost): string {
-	if (post.canon) return post.body;
-	return wrapText(escapeMarkup(post.body), 78).join('\n');
+function renderBody(canon: boolean, body: string): string {
+	if (canon) return body;
+	return wrapText(escapeMarkup(body), 78).join('\n');
 }
 
 function renderComposeIntro(): string[] {
@@ -1362,12 +1409,6 @@ function renderCanonFileBody(file: CanonFile, backTo: string): string[] {
 		'',
 		`{W}[Q] BACK TO ${backTo}:{/}`
 	];
-}
-
-/** A downloaded body: canon colors itself, community text is escaped + wrapped. */
-function renderDownloadedBody(file: LiveFile, body: string): string {
-	if (file.canon) return body;
-	return wrapText(escapeMarkup(body), 78).join('\n');
 }
 
 function renderWho(state: MachineState): string[] {

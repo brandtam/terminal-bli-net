@@ -9,11 +9,7 @@
 /** One run of same-colored text. `fg` is a palette code, null = phosphor. */
 export type Run = { text: string; fg: string | null };
 
-/**
- * The 16 CGA/ANSI colors as markup codes. Lowercase in the map below means
- * the code is written as-is ({R}); bright variants are {*R}. The actual hex
- * values live in the terminal's CSS — the compiler only deals in codes.
- */
+// Bright colors prefix the same CSS palette codes with "*".
 const COLOR_CODES = new Set(['K', 'R', 'G', 'Y', 'B', 'M', 'C', 'W']);
 
 /**
@@ -46,8 +42,9 @@ export function compileMarkup(src: string): Run[] {
 			i++;
 			continue;
 		}
-		const close = src.indexOf('}', i);
-		const code = close === -1 ? '' : src.slice(i + 1, close);
+		// Only one- and two-character tags exist. Bound the scan for malformed input.
+		const close = src[i + 2] === '}' ? i + 2 : i + 3;
+		const code = src[close] === '}' ? src.slice(i + 1, close) : '';
 		if (code === '/') {
 			flush();
 			fg = null;

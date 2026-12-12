@@ -4,23 +4,7 @@ import type { TerminalAppDefinition } from './app-types';
 import type { AppLaunchHandler, WindowSpec } from './app-manifest';
 import { MANIFESTS } from './manifests';
 
-/**
- * The catalog: synthesizes the legacy app structures from the manifest array.
- * Each old structure becomes a pure derivation, so call sites stay
- * byte-identical while the manifest becomes the single source of truth.
- *
- * Phase 1 only synthesizes. Later phases cut over the consumers and delete the
- * old hand-synced files entirely.
- */
-
-/**
- * The one window-id whose menu-bar identity matchWindow can't supply. `error`'s
- * flat window has appId `error`, but the System Error dialog reads as Finder
- * chrome, so synthWindowAppId checks this override before matchWindow. Everything
- * else — including `trash` (its flat window lives on the finder manifest), the
- * `welcome` app window, and the `about:`/`terminal-prefs` system windows — gets
- * its identity straight from matchWindow.
- */
+// The System Error dialog uses Finder menus despite belonging to the error app.
 const WINDOW_APP_OVERRIDES: Record<string, AppId> = {
 	error: 'finder'
 };
@@ -30,16 +14,7 @@ const WINDOW_APP_OVERRIDES: Record<string, AppId> = {
 /** A window-id matched to its owning app, WindowSpec, and parsed args. */
 export type MatchedWindow = { appId: AppId; spec: WindowSpec; args: Record<string, string> };
 
-/**
- * Parse a window-id to its WindowSpec, owning app, and named args, using the
- * flat `windows` model. This is the ONE place the prefix rule lives — every
- * `id.startsWith('chat-')` the OS hand-writes today collapses to a call here as
- * apps migrate. Pure over the static MANIFESTS, so it is safe to call before a
- * window exists (e.g. to size a window being opened). Returns null for ids no
- * manifest claims via `windows` (legacy windows, until they migrate). Lives
- * here, not in window-host, so app-catalog has no import cycle through
- * app-registry.
- */
+/** Match in manifest order, preserving the entire suffix as the prefix argument. */
 export function matchWindow(id: string): MatchedWindow | null {
 	for (const m of MANIFESTS) {
 		for (const w of m.windows ?? []) {
@@ -129,21 +104,9 @@ export function synthWindowAppMap(): Record<string, AppId> {
 	return { ...WINDOW_APP_OVERRIDES };
 }
 
-/**
- * The `error` override, memoized at module load. synthWindowAppId reads it before
- * matchWindow on every lookup (the lookup is on the hot path — os.activeAppId
- * re-runs it on each reactive read), so an entry here wins over the flat owner.
- */
-const WINDOW_APP_MAP = synthWindowAppMap();
-
 export function synthWindowAppId(windowId: string): AppId {
-	const mapped = WINDOW_APP_MAP[windowId];
-	if (mapped) return mapped;
-	// Every window reports its owning app through matchWindow — fixed, prefix, and
-	// the system chrome (about:, terminal-prefs) alike. Unknown → finder.
-	const matched = matchWindow(windowId);
-	if (matched) return matched.appId;
-	return 'finder';
+	if (Object.hasOwn(WINDOW_APP_OVERRIDES, windowId)) return WINDOW_APP_OVERRIDES[windowId];
+	return matchWindow(windowId)?.appId ?? 'finder';
 }
 
 // ── App → window id (getAppWindowId) ─────────────────────────────────────────

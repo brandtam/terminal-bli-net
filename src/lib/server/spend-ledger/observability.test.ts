@@ -15,6 +15,7 @@ function makeCore(events: LedgerEvent[], dailySpendUsd = 100) {
 			monthlyProviderUsd: { claude: 100, openai: 100 }
 		},
 		reservationTtlMs: 60_000,
+		expiryPolicy: 'refund',
 		idFactory: () => `r${++n}`,
 		emit: (event) => events.push(event)
 	});

@@ -137,4 +137,19 @@ describe('openFilesystemNode', () => {
 		expect(r.openDocument).not.toHaveBeenCalled();
 		expect(r.launchApp).not.toHaveBeenCalled();
 	});
+
+	it('follows deep chains and stops on cycles', () => {
+		const r = router();
+		const end = file();
+		r.resolveAlias.mockImplementation((a: FsAlias) => {
+			const i = Number(a.id);
+			return i === 10000 ? end : alias(String(i + 2), { id: String(i + 1) });
+		});
+		const start = alias('1', { id: '0' });
+		openFilesystemNode(start, r);
+		expect(r.openDocument).toHaveBeenCalledWith(end);
+		r.resolveAlias.mockReturnValue(start);
+		openFilesystemNode(start, r);
+		expect(r.openDocument).toHaveBeenCalledTimes(1);
+	});
 });

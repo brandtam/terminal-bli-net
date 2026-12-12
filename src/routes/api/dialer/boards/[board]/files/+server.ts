@@ -1,18 +1,15 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { isPublicBoard } from '$lib/server/dialer/boards';
-import { asString, dialerEnv, requireSession } from '$lib/server/dialer/guard';
+import { asString, dialerEnv, readDialerBody, requireSession } from '$lib/server/dialer/guard';
 import {
 	IMAGE_MAX_BYTES,
-	grantUploadCredits,
 	listFiles,
-	setFileVisible,
-	softDeleteFile,
 	uploadImageFile,
 	uploadTextFile,
 	UPLOADS_PER_DAY
 } from '$lib/server/dialer/files';
-import { moderateText } from '$lib/server/dialer/moderation';
+import { reviewFile } from '$lib/server/dialer/moderation';
 
 /** The board's file area: canon in authored order first, then community uploads. */
 export const GET: RequestHandler = async ({ params, request, platform }) => {
@@ -22,14 +19,6 @@ export const GET: RequestHandler = async ({ params, request, platform }) => {
 
 	return json({ files: await listFiles(env.DIALER_DB, params.board) });
 };
-
-interface UploadBody {
-	name?: unknown;
-	kind?: unknown;
-	body?: unknown;
-	/** PNG bytes, base64 — already dithered by the client; the server verifies. */
-	dataBase64?: unknown;
-}
 
 /**
  * Upload a file. Writes land hidden, then moderation decides: OK → visible
@@ -43,12 +32,7 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 	if (!isPublicBoard(params.board)) throw error(404, 'NO SUCH BOARD');
 	const board = params.board;
 
-	let body: UploadBody;
-	try {
-		body = (await request.json()) as UploadBody;
-	} catch {
-		throw error(400, 'BAD REQUEST');
-	}
+	const body = await readDialerBody(request);
 
 	const now = new Date();
 	const kind = asString(body.kind);
@@ -81,15 +65,9 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 	}
 
 	// Flag-on-write: the row exists hidden; the verdict decides what happens next.
-	const subject = kind === 'png' ? name : `${name}\n${asString(body.body)}`;
-	const verdict = await moderateText(env, 'BBS file upload', subject);
+	const verdict = await reviewFile(env, result.id, now);
 	if (verdict === 'reject') {
-		await softDeleteFile(env.DIALER_DB, result.id, now);
 		throw error(403, 'THE SYSOP HAS SUSPENDED POSTING PRIVILEGES FOR THIS MESSAGE.');
-	}
-	if (verdict === 'ok') {
-		await setFileVisible(env.DIALER_DB, result.id);
-		await grantUploadCredits(env.DIALER_DB, handle);
 	}
 	return json({ fileId: result.id, held: verdict === 'unavailable' }, { status: 201 });
 };

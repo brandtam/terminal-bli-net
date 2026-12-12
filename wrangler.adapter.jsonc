@@ -1,5 +1,5 @@
 // Adapter-only wrangler config — read EXCLUSIVELY by adapter-cloudflare via
-// svelte.config.js `adapter({ config: 'wrangler.adapter.jsonc' })`.
+// vite.config.ts `adapter({ config: 'wrangler.adapter.jsonc' })`.
 //
 // Why it exists: the adapter rimrafs and rewrites whatever `main` points at in
 // the config it reads. The real wrangler.jsonc points `main` at our hand-written

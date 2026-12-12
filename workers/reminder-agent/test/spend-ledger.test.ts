@@ -1,4 +1,5 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
+import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { LedgerState } from '../../../src/lib/server/spend-ledger/ledger-core';
 
@@ -16,6 +17,27 @@ const CANDIDATE = { provider: 'openai' as const, model: 'gpt-4o-mini' };
 const SMALL_REQUEST = { candidates: [CANDIDATE], maxInputTokens: 100, maxOutputTokens: 300 };
 
 describe('SpendLedgerDO', () => {
+	it('protects holds and consumes settlement once across two evictions', async () => {
+		async function evict() {
+			await expect(
+				runInDurableObject(ledger('restart'), (_instance, state) => state.abort('test eviction'))
+			).rejects.toThrow('test eviction');
+		}
+		const first = await ledger('restart').reserve(SMALL_REQUEST, NOW);
+		if (!first.ok) throw new Error('expected admission');
+		await evict();
+		const later = NOW + 61_000;
+		const restored = ledger('restart');
+		await restored.reserve(SMALL_REQUEST, later);
+		expect((await restored.status(later)).activeReservations).toBe(2);
+		const actual = { provider: 'openai' as const, usd: 0.0001 };
+		await restored.reconcile(first.reservationId, actual, later);
+		await evict();
+		const replay = ledger('restart');
+		await replay.reconcile(first.reservationId, actual, later);
+		expect((await replay.status(later)).daily.spentUsd).toBe(actual.usd);
+	});
+
 	it('admits a request and persists the count + reservation to storage', async () => {
 		const stub = ledger('admit');
 		const result = await stub.reserve(SMALL_REQUEST, NOW);

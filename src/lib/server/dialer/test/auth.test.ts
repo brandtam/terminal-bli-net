@@ -1,7 +1,7 @@
 import { env } from './env';
 import { describe, it, expect } from 'vitest';
 import { canonicalizeHandle, loginCaller, registerCaller, STARTER_RATIO_CREDITS } from '../auth';
-import { mintSession, validateSession } from '../session';
+import { mintSession, validateSession, mintSocketTicket, consumeSocketTicket } from '../session';
 
 const NOW = new Date('2026-07-12T12:00:00Z');
 const DAY_S = 24 * 60 * 60;
@@ -145,6 +145,20 @@ describe('login', () => {
 });
 
 describe('sessions', () => {
+	it('refuses pre-upgrade portable bearers even before their sliding expiry', async () => {
+		const db = env.DIALER_DB;
+		const { sha256Base64Url } = await import('../encoding');
+		await registerCaller(db, 'LEGACY', 'correct-horse', null, NOW);
+		await db
+			.prepare(
+				'INSERT INTO sessions (token_hash, handle, created_at, expires_at) VALUES (?, ?, ?, ?)'
+			)
+			.bind(await sha256Base64Url('old-token'), 'LEGACY', 1, 4102444800)
+			.run();
+		expect(await validateSession(db, 'old-token', NOW)).toBeNull();
+		expect(await mintSocketTicket(db, 'foundry', 'old-token', NOW)).toBeNull();
+	});
+
 	it('mints a token that validates back to the handle', async () => {
 		await registerCaller(env.DIALER_DB, 'MINTY', 'correct-horse', null, NOW);
 		const session = await mintSession(env.DIALER_DB, 'MINTY', NOW);
@@ -178,5 +192,29 @@ describe('sessions', () => {
 		// …and past expiry the token is dead.
 		const thirtyThreeDays = new Date(NOW.getTime() + 33 * DAY_S * 1000);
 		expect(await validateSession(env.DIALER_DB, session.token, thirtyThreeDays)).toBeNull();
+	});
+});
+
+describe('socket tickets', () => {
+	it('is board-bound, single-use even in a race, short-lived and tied to the issuing session', async () => {
+		const db = env.DIALER_DB;
+		await registerCaller(db, 'TICKET', 'hunter2!', null, NOW);
+		const { token } = await mintSession(db, 'TICKET', NOW);
+		const issue = () => mintSocketTicket(db, 'foundry', token, NOW);
+		expect(await mintSocketTicket(db, 'foundry', 'bad', NOW)).toBeNull();
+		const ticket = (await issue())!;
+		expect(ticket).toBeTruthy();
+		expect(ticket).not.toEqual(token);
+		expect(await consumeSocketTicket(db, 'night-circuit', ticket, NOW)).toBeNull();
+		const redeem = () => consumeSocketTicket(db, 'foundry', ticket, NOW);
+		expect((await Promise.all([redeem(), redeem()])).sort()).toEqual(['TICKET', null]);
+		expect(await consumeSocketTicket(db, 'foundry', (await issue())!, minutesLater(1))).toBeNull();
+		const stale = (await issue())!;
+		const expired = (await issue())!;
+		await db.prepare("UPDATE sessions SET expires_at = 0 WHERE handle = 'TICKET'").run();
+		expect(await consumeSocketTicket(db, 'foundry', expired, NOW)).toBeNull();
+		await db.prepare("DELETE FROM sessions WHERE handle = 'TICKET'").run();
+		await mintSession(db, 'TICKET', NOW);
+		expect(await consumeSocketTicket(db, 'foundry', stale, NOW)).toBeNull();
 	});
 });

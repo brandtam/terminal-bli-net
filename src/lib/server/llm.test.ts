@@ -53,6 +53,54 @@ describe('streamCompletion', () => {
 	});
 
 	describe('AnthropicProvider', () => {
+		it.each([
+			{ output_tokens: 1 },
+			{ input_tokens: 1, output_tokens: 1, cache_read_input_tokens: NaN }
+		])(
+			'omits incomplete or invalid final usage so the reservation stays charged (%j)',
+			async (usage) => {
+				const handlers: Record<string, (arg?: unknown) => void> = {};
+				mockAnthropicMessagesStream.mockReturnValue({
+					on(event: string, handler: (arg?: unknown) => void) {
+						handlers[event] = handler;
+					}
+				});
+				const { streamCompletion } = await import('./llm');
+				const stream = await streamCompletion({
+					systemPrompt: 'test',
+					messages: [],
+					apiKey: 'test'
+				});
+				handlers.finalMessage({ usage });
+				handlers.end();
+				expect(await collectChunks(stream)).toEqual([{ type: 'done', tokenCount: 0 }]);
+			}
+		);
+
+		it('ignores end and late text after error and emits only one usage record', async () => {
+			const handlers: Record<string, (arg?: unknown) => void> = {};
+			mockAnthropicMessagesStream.mockReturnValue({
+				on(event: string, handler: (arg?: unknown) => void) {
+					handlers[event] = handler;
+				}
+			});
+			const { streamCompletion } = await import('./llm');
+			const attempted = vi.fn();
+			const stream = await streamCompletion({
+				systemPrompt: 'test',
+				messages: [],
+				apiKey: 'test',
+				onAttempt: attempted
+			});
+			handlers.text('partial');
+			handlers.error(new Error('failed'));
+			handlers.end();
+			handlers.text('late');
+			const chunks = await collectChunks(stream);
+			expect(chunks.map((chunk) => chunk.type)).toEqual(['text', 'usage']);
+			expect(attempted).toHaveBeenCalledExactlyOnceWith('claude');
+		});
+
 		it('produces correct stream shape with text and done chunks', async () => {
 			// Set up the mock to capture event handlers and fire them
 			const handlers: Record<string, ((...args: unknown[]) => void)[]> = {};
@@ -269,6 +317,23 @@ describe('streamCompletion', () => {
 	});
 
 	describe('OpenAIProvider', () => {
+		it.each([
+			{ prompt_tokens: 12 },
+			{ prompt_tokens: null, completion_tokens: 7 },
+			{ completion_tokens: 7 },
+			{ prompt_tokens: 10, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 11 } }
+		])('omits unreliable usage so the reservation stays charged (%j)', async (usage) => {
+			mockOpenAIChatCompletionsCreate.mockResolvedValue([{ choices: [], usage }]);
+			const { streamCompletion } = await import('./llm');
+			const stream = await streamCompletion({
+				systemPrompt: 'Test',
+				messages: [],
+				provider: 'openai',
+				apiKey: 'test'
+			});
+			expect(await collectChunks(stream)).toEqual([{ type: 'done', tokenCount: 0 }]);
+		});
+
 		it('produces correct stream shape with text and done chunks', async () => {
 			// Create an async iterable that simulates OpenAI streaming
 			const mockChunks = [

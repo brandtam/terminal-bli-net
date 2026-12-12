@@ -25,6 +25,7 @@ function makeCore(ceilings: Partial<LedgerCeilings> = {}, ttlMs = 60_000): Ledge
 			...ceilings
 		},
 		reservationTtlMs: ttlMs,
+		expiryPolicy: 'refund', // Provisional holds only.
 		idFactory: () => `r${++n}`
 	};
 	return new LedgerCore(opts);
@@ -213,4 +214,104 @@ describe('LedgerCore — state round-trips for the DO adapter', () => {
 		expect(Object.keys(snapshot.committedDaily)).toEqual(['2026-07-01']);
 		expect(Object.keys(snapshot.committedMonthly)).toEqual(['2026-07:openai']);
 	});
+});
+
+describe('streaming reservations', () => {
+	const request = OPENAI_800K_INPUT;
+	function streamCore(overrides: Partial<LedgerCeilings>) {
+		return new LedgerCore({
+			ceilings: {
+				dailySpendUsd: 100,
+				dailyRequests: 100,
+				monthlyProviderUsd: { openai: 100, claude: 100 },
+				...overrides
+			},
+			reservationTtlMs: 60000
+		});
+	}
+	const later = new Date(NOW.getTime() + 61_000);
+	const actual = { provider: 'openai' as const, usd: 0.12 };
+
+	it('keeps slow work charged against both caps and consumes a settlement only once', () => {
+		const core = streamCore({ dailySpendUsd: 0.2 });
+		const first = core.reserve(request, NOW);
+		if (!first.ok) throw new Error('expected admission');
+		expect(core.status(later).monthly.openai.reservedUsd).toBeCloseTo(0.15);
+		expect(core.reserve(request, later)).toMatchObject({ ok: false, reason: 'daily-spend' });
+		core.reconcile(first.reservationId, actual, later);
+		core.reconcile(first.reservationId, actual, later);
+		core.reconcile('missing', actual, later);
+		expect(core.status(later).daily.spentUsd).toBeCloseTo(0.12);
+	});
+
+	it('keeps fallback holds through midnight and settles against the admission month', () => {
+		const core = streamCore({ monthlyProviderUsd: { openai: 0.2, claude: 2 } });
+		const midnight = new Date('2026-06-12T00:00:01Z');
+		const first = core.reserve(
+			{ ...request, candidates: [OPENAI, CLAUDE] },
+			new Date('2026-06-11T23:58:59Z')
+		);
+		if (!first.ok) throw new Error('expected admission');
+		expect(core.reserve(request, midnight)).toMatchObject({
+			ok: false,
+			reason: 'monthly-provider'
+		});
+		core.release(first.reservations[1].reservationId, midnight);
+		core.reconcile(first.reservations[1].reservationId, { provider: 'claude', usd: 1 }, midnight);
+		core.reconcile(first.reservationId, actual, midnight);
+		expect(core.status(midnight).daily.spentUsd).toBe(0);
+		expect(core.status(midnight).monthly.openai.spentUsd).toBeCloseTo(0.12);
+		expect(core.status(midnight).monthly.claude.spentUsd).toBe(0);
+	});
+
+	it('compacts orphaned streams to worst case and never bills a replay in the new month', () => {
+		const core = streamCore({ dailySpendUsd: 0.2 });
+		const first = core.reserve(request, NOW);
+		if (!first.ok) throw new Error('expected admission');
+		const hour = new Date(NOW.getTime() + 3600000);
+		expect(core.reserve(request, hour).ok).toBe(false);
+		expect(core.status(hour).activeReservations).toBe(0);
+		expect(core.status(hour).daily.spentUsd).toBeCloseTo(0.15);
+		const july = new Date('2026-07-01T00:00:00Z');
+		expect(core.reserve(request, july).ok).toBe(true);
+		core.reconcile(first.reservationId, actual, july);
+		expect(core.status(july).monthly.openai.spentUsd).toBe(0);
+	});
+});
+
+it('does not prune newer commitments when a delayed settlement carries a stale clock', () => {
+	const core = makeCore();
+	const before = new Date('2026-06-30T23:59:55Z');
+	const after = new Date('2026-07-01T00:00:00Z');
+	const old = core.reserve(OPENAI_800K_INPUT, before);
+	const current = core.reserve(OPENAI_800K_INPUT, after);
+	if (!old.ok || !current.ok) throw new Error('expected admission');
+	core.reconcile(current.reservationId, { provider: 'openai', usd: 0.1 }, after);
+	core.reconcile(old.reservationId, { provider: 'openai', usd: 0.12 }, before);
+	expect(core.status(after).daily.spentUsd).toBeCloseTo(0.1);
+	expect(core.status(after).monthly.openai.spentUsd).toBeCloseTo(0.1);
+});
+
+it('does not reopen a pruned daily budget for a delayed reserve', () => {
+	const core = makeCore({ dailySpendUsd: 0.2 });
+	const first = core.reserve(OPENAI_800K_INPUT, NOW);
+	if (!first.ok) throw new Error('expected admission');
+	core.reconcile(first.reservationId, { provider: 'openai', usd: 0.12 }, NOW);
+	core.reserve(OPENAI_800K_INPUT, new Date('2026-06-12T00:00:00Z'));
+	expect(core.reserve(OPENAI_800K_INPUT, NOW).ok).toBe(false);
+});
+
+it('refuses malformed holds without changing the available budget', () => {
+	const core = makeCore({ dailySpendUsd: 0.15 });
+	for (const invalid of [
+		{ maxInputTokens: -1 },
+		{ maxOutputTokens: NaN },
+		{ maxInputTokens: 0.5 },
+		{ candidates: [{ ...OPENAI, model: 'constructor' }] }
+	]) {
+		expect(() => core.reserve({ ...OPENAI_800K_INPUT, ...invalid }, NOW)).toThrow();
+	}
+	expect(core.status(NOW).activeReservations).toBe(0);
+	expect(core.reserve(OPENAI_800K_INPUT, NOW).ok).toBe(true);
+	expect(core.reserve(OPENAI_800K_INPUT, NOW).ok).toBe(false);
 });

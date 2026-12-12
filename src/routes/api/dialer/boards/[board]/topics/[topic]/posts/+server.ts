@@ -1,15 +1,9 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { isPublicBoard } from '$lib/server/dialer/boards';
-import { asString, dialerEnv, requireSession } from '$lib/server/dialer/guard';
-import {
-	createPost,
-	listPosts,
-	setPostVisible,
-	softDeletePost,
-	BODY_MAX_CHARS
-} from '$lib/server/dialer/topics';
-import { moderateText } from '$lib/server/dialer/moderation';
+import { asString, dialerEnv, readDialerBody, requireSession } from '$lib/server/dialer/guard';
+import { createPost, listPosts, BODY_MAX_CHARS } from '$lib/server/dialer/topics';
+import { reviewPost } from '$lib/server/dialer/moderation';
 
 /** Parse the [topic] segment; anything non-numeric is simply no topic. */
 function topicId(raw: string): number {
@@ -27,22 +21,13 @@ export const GET: RequestHandler = async ({ params, request, platform }) => {
 	return json({ posts });
 };
 
-interface ReplyBody {
-	body?: unknown;
-}
-
 /** Reply to a topic. Refusals answer in-fiction. */
 export const POST: RequestHandler = async ({ params, request, platform }) => {
 	const env = dialerEnv(platform);
 	const handle = await requireSession(env, request);
 	if (!isPublicBoard(params.board)) throw error(404, 'NO SUCH BOARD');
 
-	let body: ReplyBody;
-	try {
-		body = (await request.json()) as ReplyBody;
-	} catch {
-		throw error(400, 'BAD REQUEST');
-	}
+	const body = await readDialerBody(request);
 
 	const now = new Date();
 	const result = await createPost(
@@ -61,11 +46,9 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 		throw error(429, 'ONE POST A MINUTE. THE DRIVE IS OLD.');
 	}
 
-	const verdict = await moderateText(env, 'BBS post', asString(body.body));
+	const verdict = await reviewPost(env, result.postId, now);
 	if (verdict === 'reject') {
-		await softDeletePost(env.DIALER_DB, result.postId, now);
 		throw error(403, 'THE SYSOP HAS SUSPENDED POSTING PRIVILEGES FOR THIS MESSAGE.');
 	}
-	if (verdict === 'ok') await setPostVisible(env.DIALER_DB, result.postId);
 	return json({ postId: result.postId, held: verdict === 'unavailable' }, { status: 201 });
 };

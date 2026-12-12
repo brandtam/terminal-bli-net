@@ -49,9 +49,9 @@
 		<!-- header -->
 		<div class="header">
 			<span>{owned || inCart ? '◂ DETAILS' : '◂ YOU PICKED IT UP'}</span>
-			<button class="close-btn" onclick={onclose}
-				>{owned || inCart ? '× CLOSE' : '× PUT BACK'}</button
-			>
+			<button class="close-btn" onclick={onclose}>
+				{owned || inCart ? '× CLOSE' : '× PUT BACK'}
+			</button>
 		</div>
 
 		<!-- body -->
@@ -89,25 +89,27 @@
 		<div class="actions">
 			{#if owned}
 				<div class="chip chip-owned">● ALREADY OWNED</div>
-				<button class="btn btn-warn" data-testid={`store-return-${app.id}`} onclick={onreturn}
-					>RETURN TO STORE</button
-				>
+				<button class="btn btn-warn" data-testid={`store-return-${app.id}`} onclick={onreturn}>
+					RETURN TO STORE
+				</button>
 				<button class="btn btn-plain ml-auto" onclick={onclose}>× CLOSE</button>
 			{:else if inCart}
 				<div class="chip chip-cart">● IN YOUR CART</div>
 				<button
 					class="btn btn-warn"
 					data-testid={`store-remove-${app.id}`}
-					onclick={onremovefromcart}>TAKE OUT OF CART</button
+					onclick={onremovefromcart}
 				>
+					TAKE OUT OF CART
+				</button>
 				<button class="btn btn-plain ml-auto" onclick={onclose}>× CLOSE</button>
 			{:else if comingSoon}
 				<div class="chip chip-soon">● NOT YET AVAILABLE</div>
 				<button class="btn btn-plain ml-auto" onclick={onclose}>◂ PUT BACK ON SHELF</button>
 			{:else}
-				<button class="btn btn-primary" data-testid={`store-add-${app.id}`} onclick={onaddtocart}
-					>▸ ADD TO CART</button
-				>
+				<button class="btn btn-primary" data-testid={`store-add-${app.id}`} onclick={onaddtocart}>
+					▸ ADD TO CART
+				</button>
 				<button class="btn btn-plain ml-auto" onclick={onclose}>◂ PUT BACK ON SHELF</button>
 			{/if}
 		</div>

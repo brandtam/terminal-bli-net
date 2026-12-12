@@ -18,8 +18,7 @@ export const PLUS_GAP_MS = 1000;
 const MAX_COMMAND_CHARS = 40;
 
 export type HayesState =
-	| { mode: 'online'; plusses: number; lastKeyAt: number }
-	| { mode: 'command'; entry: string };
+	{ mode: 'online'; plusses: number; lastKeyAt: number } | { mode: 'command'; entry: string };
 
 export type HayesResult = {
 	state: HayesState;

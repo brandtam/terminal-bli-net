@@ -37,16 +37,17 @@ const KEYS = {
 	sessionId: 'terminal.os.session',
 	firstVisit: 'terminal.os.firstVisit',
 	chatSessionToken: 'terminal.app.chatrbot.sessionToken',
+	dialerSession: 'terminal.app.dialer.session',
 	sound: 'terminal.os.sound'
 } as const;
 
 const LEGACY_KEYS: Record<string, string> = {
-	'terminal.os.windows': 'chatrbot:windows',
-	'terminal.os.tweaks': 'chatrbot:tweaks',
-	'terminal.app.chatrbot.conversations': 'chatrbot:conversations',
-	'terminal.os.timezone': 'chatrbot:timezone',
-	'terminal.os.session': 'chatrbot:session',
-	'terminal.os.firstVisit': 'chatrbot:firstVisit'
+	[KEYS.windows]: 'chatrbot:windows',
+	[KEYS.tweaks]: 'chatrbot:tweaks',
+	[KEYS.conversations]: 'chatrbot:conversations',
+	[KEYS.timezone]: 'chatrbot:timezone',
+	[KEYS.sessionId]: 'chatrbot:session',
+	[KEYS.firstVisit]: 'chatrbot:firstVisit'
 };
 
 function get<T>(key: string, fallback: T): T {
@@ -70,12 +71,7 @@ function get<T>(key: string, fallback: T): T {
 	}
 }
 
-// ── Quota failure surfacing ─────────────────────────────────────────────
-// This module can't import the OS alert system (the OS imports persistence —
-// that would be a cycle), so quota failures are surfaced through a callback
-// the OS registers at boot. Writes keep degrading gracefully: the failure is
-// reported once per session, then set() goes back to failing silently so a
-// full disk doesn't spam a dialog on every keystroke.
+// Report the first failed write through a callback to avoid importing the OS here.
 let quotaListener: (() => void) | null = null;
 let quotaReported = false;
 
@@ -93,9 +89,6 @@ function set<T>(key: string, value: T): void {
 	try {
 		localStorage.setItem(key, JSON.stringify(value));
 	} catch {
-		// Quota exceeded — the write is lost but the app must keep running.
-		// Only consume the once-per-session report when a listener actually
-		// hears it, so a failure before the OS boots doesn't burn the dialog.
 		if (!quotaReported && quotaListener) {
 			quotaReported = true;
 			quotaListener();
@@ -179,12 +172,9 @@ export function clearChatSessionToken(): void {
 }
 
 export function isFirstVisit(): boolean {
-	const visited = get<boolean>(KEYS.firstVisit, false);
-	if (!visited) {
-		set(KEYS.firstVisit, true);
-		return true;
-	}
-	return false;
+	if (get<boolean>(KEYS.firstVisit, false)) return false;
+	set(KEYS.firstVisit, true);
+	return true;
 }
 
 export function appRead<T>(appId: string, key: string, fallback: T): T {
@@ -227,7 +217,16 @@ export function saveSoundPrefs(prefs: SoundPrefs): void {
 
 export function clearAllPreferences(): void {
 	if (typeof localStorage === 'undefined') return;
-	for (const key of Object.values(KEYS)) {
+	for (const key of [...Object.values(KEYS), ...Object.values(LEGACY_KEYS)]) {
 		localStorage.removeItem(key);
 	}
+}
+
+export function readDialerLogin(scope: string): unknown {
+	const login = get<{ scope: string; session: unknown } | null>(KEYS.dialerSession, null);
+	return login?.scope === scope ? login.session : null;
+}
+
+export function writeDialerLogin(scope: string, session: unknown): void {
+	set(KEYS.dialerSession, { scope, session });
 }

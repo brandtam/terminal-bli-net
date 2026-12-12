@@ -11,8 +11,8 @@
  * token only proves "passed Turnstile within the last 30 min". Even a shared
  * token is bounded by the exact Daily Circuit Breaker, so this is safe.
  *
- * Fail-open when unconfigured: with no TURNSTILE_SECRET (dev), the gate admits
- * everything, so local development needs no Turnstile keys.
+ * Only the Vite development server allows a missing secret. A configured
+ * gate always requires successful verification, including during outages.
  */
 
 import { signHmacBase64Url, timingSafeEqual } from './hmac';
@@ -127,7 +127,7 @@ export type ChatGateResult = { ok: true; issuedSessionToken?: string } | { ok: f
 /**
  * Decide whether a chat request may proceed to the spend path.
  *
- * - No secret configured → admit (dev fail-open).
+ * - No secret configured → admit only during development.
  * - Valid session token → admit, no new token needed.
  * - Valid Turnstile token → admit and mint a fresh session token.
  * - Otherwise → refuse; the client must run the challenge and retry.
@@ -138,7 +138,7 @@ export async function evaluateChatGate(
 	now: Date,
 	fetchImpl: typeof fetch = fetch
 ): Promise<ChatGateResult> {
-	if (!secret) return { ok: true };
+	if (!secret?.trim()) return { ok: import.meta.env.DEV };
 
 	if (input.sessionToken && (await verifySessionToken(secret, input.sessionToken, now))) {
 		return { ok: true };
@@ -153,10 +153,6 @@ export async function evaluateChatGate(
 		);
 		if (tokenResult === 'valid') {
 			return { ok: true, issuedSessionToken: await issueSessionToken(secret, now) };
-		}
-		if (tokenResult === 'unavailable') {
-			console.error('[turnstile] siteverify unavailable; admitting token-bearing request');
-			return { ok: true };
 		}
 	}
 
