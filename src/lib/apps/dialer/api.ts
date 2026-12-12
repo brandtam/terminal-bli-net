@@ -126,6 +126,10 @@ export async function probeLine(
 	return result.error.kind === 'no-carrier' ? 'login' : 'local';
 }
 
+export function socketTicket(board: string, token: string) {
+	return request<{ ticket: string }>(`boards/${board}/socket`, { method: 'POST', token });
+}
+
 export function login(handle: string, password: string): Promise<ApiResult<Session>> {
 	return request('auth/login', { method: 'POST', body: { handle, password } });
 }

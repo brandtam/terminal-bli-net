@@ -10,6 +10,33 @@
  * board still reads and posts over plain HTTP.
  */
 
+import * as api from './api';
+import type { MachineRequest, MachineResponse } from './bbs-machine';
+
+export async function authenticateCall(
+	request: Extract<MachineRequest, { kind: 'login' | 'register' }>,
+	siteKey: string | undefined,
+	current: () => boolean,
+	remember: (session: api.Session) => Promise<void>,
+	join: (session: api.Session) => void
+): Promise<MachineResponse> {
+	const result =
+		request.kind === 'login'
+			? await api.login(request.handle, request.password)
+			: await api.register(request.handle, request.password, request.questionnaire, siteKey);
+	if (result.ok) {
+		if (current()) {
+			await remember(result.value);
+			if (current()) join(result.value);
+		}
+		return { kind: request.kind, result: 'ok', handle: result.value.handle };
+	}
+	if (result.error.kind === 'local') return { kind: request.kind, result: 'local' };
+	if (request.kind === 'login') return { kind: 'login', result: 'no-carrier' };
+	const message = result.error.kind === 'refused' ? result.error.message : 'THE LINE GARBLED THAT.';
+	return { kind: 'register', result: 'refused', message };
+}
+
 export type NodeEvent =
 	| { type: 'chat'; handle: string; text: string }
 	| { type: 'presence'; online: string[] }
@@ -39,33 +66,40 @@ export function connectNode(
 	onEvent: (event: NodeEvent) => void,
 	onClose: () => void
 ): NodeConnection {
-	const url = `${wsBase()}/api/dialer/boards/${board}/socket?token=${encodeURIComponent(token)}`;
 	let socket: WebSocket | null = null;
-	try {
-		socket = new WebSocket(url);
-	} catch {
-		// A malformed URL or blocked scheme — behave as a node that never answered.
-		queueMicrotask(onClose);
-		return { send: () => {}, who: () => {}, close: () => {} };
-	}
-
-	socket.addEventListener('message', (event) => {
-		let data: Incoming;
+	let closed = false;
+	void api.socketTicket(board, token).then((result) => {
+		if (closed) return;
+		if (!result.ok || !result.value?.ticket) return onClose();
 		try {
-			data = JSON.parse(event.data as string);
+			socket = new WebSocket(
+				`${wsBase()}/api/dialer/boards/${board}/socket?ticket=${encodeURIComponent(result.value.ticket)}`
+			);
 		} catch {
-			return;
+			return onClose();
 		}
-		if (data.type === 'chat') {
-			onEvent({ type: 'chat', handle: data.handle, text: data.text });
-		} else if (data.type === 'time') {
-			onEvent({ type: 'time', remaining: data.remaining });
-		} else if ('online' in data) {
-			onEvent({ type: 'presence', online: data.online });
-		}
+
+		socket.addEventListener('message', (event) => {
+			if (closed) return;
+			let data: Incoming;
+			try {
+				data = JSON.parse(event.data as string);
+			} catch {
+				return;
+			}
+			if (data.type === 'chat') {
+				onEvent({ type: 'chat', handle: data.handle, text: data.text });
+			} else if (data.type === 'time') {
+				onEvent({ type: 'time', remaining: data.remaining });
+			} else if ('online' in data) {
+				onEvent({ type: 'presence', online: data.online });
+			}
+		});
+		socket.addEventListener('close', () => {
+			if (!closed) onClose();
+		});
+		socket.addEventListener('error', () => socket?.close());
 	});
-	socket.addEventListener('close', onClose);
-	socket.addEventListener('error', () => socket?.close());
 
 	return {
 		send(text: string) {
@@ -75,6 +109,7 @@ export function connectNode(
 			trySend(socket, { type: 'who' });
 		},
 		close() {
+			closed = true;
 			try {
 				socket?.close();
 			} catch {

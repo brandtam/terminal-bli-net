@@ -1,4 +1,5 @@
 import { diskGraphError } from './disk-graph';
+import { scrubDialerSessions } from '$lib/apps/dialer/portable';
 import { z } from 'zod';
 import type { FsNode, FsResult, NodeId, TerminalVolume } from './types';
 import { fsNodeSchema } from './schemas';
@@ -196,6 +197,7 @@ export function buildBackup(
 		if (node.flags?.hidden) continue;
 		visibleNodes.push(node);
 	}
+	scrubDialerSessions(visibleNodes);
 
 	return {
 		format: 'terminal-hd',
@@ -219,7 +221,9 @@ export function validateBackup(data: unknown): FsResult<BackupFile> {
 	if (!result.success) {
 		return fail('invalid_backup', 'Backup file is not valid', result.error.format());
 	}
-	return ok(result.data as BackupFile);
+	const backup = result.data as BackupFile;
+	scrubDialerSessions(backup.nodes);
+	return ok(backup);
 }
 
 // --- Preview ---

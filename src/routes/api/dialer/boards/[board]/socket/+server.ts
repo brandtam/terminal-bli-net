@@ -1,15 +1,23 @@
-import { error } from '@sveltejs/kit';
+import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { isPublicBoard } from '$lib/server/dialer/boards';
-import { dialerEnv, withBoardNode } from '$lib/server/dialer/guard';
-import { validateSession } from '$lib/server/dialer/session';
+import { bearerToken, dialerEnv, withBoardNode } from '$lib/server/dialer/guard';
+import { mintSocketTicket, consumeSocketTicket } from '$lib/server/dialer/session';
 
-/**
- * WebSocket upgrade into a board's DialerBoardNode. The browser WebSocket API
- * can't set an Authorization header, so the session token rides `?token=`.
- * The route authenticates against D1, then forwards the upgrade with the
- * handle attached — the DO trusts X-Dialer-Handle from this hop only.
- */
+export const POST: RequestHandler = async ({ params, request, platform }) => {
+	const env = dialerEnv(platform);
+	if (!isPublicBoard(params.board)) throw error(404, 'NO SUCH BOARD');
+	const ticket = await mintSocketTicket(
+		env.DIALER_DB,
+		params.board,
+		bearerToken(request),
+		new Date()
+	);
+	if (!ticket) throw error(401, 'NO CARRIER');
+	return json({ ticket }, { headers: { 'Cache-Control': 'no-store' } });
+};
+
+/** Only the ticket travels in the URL. The node trusts the handle set here. */
 export const GET: RequestHandler = async ({ params, request, url, platform }) => {
 	const env = dialerEnv(platform);
 
@@ -18,9 +26,10 @@ export const GET: RequestHandler = async ({ params, request, url, platform }) =>
 	}
 	if (!isPublicBoard(params.board)) throw error(404, 'NO SUCH BOARD');
 
-	const handle = await validateSession(
+	const handle = await consumeSocketTicket(
 		env.DIALER_DB,
-		url.searchParams.get('token') ?? '',
+		params.board,
+		url.searchParams.get('ticket') ?? '',
 		new Date()
 	);
 	if (!handle) throw error(401, 'NO CARRIER');

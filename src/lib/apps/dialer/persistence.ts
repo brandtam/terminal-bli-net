@@ -63,6 +63,20 @@ export function freshProgress(): DialerProgress {
 	return structuredClone(FRESH);
 }
 
+// Keep the existing in-memory progress API, but never serialize its bearer.
+// A successful restore replaces the disk even if its object identity survives.
+const sessions = new WeakMap<TerminalFS, Session | null>();
+function remember(fs: TerminalFS, session: Session | null) {
+	if (!sessions.has(fs)) {
+		const stop = fs.watch(({ operation }) => {
+			if (operation !== 'restore') return;
+			sessions.delete(fs);
+			stop();
+		});
+	}
+	sessions.set(fs, session);
+}
+
 export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	const file = await progressFileId(fs);
 	if (!file) return freshProgress();
@@ -70,7 +84,14 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 	if (text === null) return freshProgress();
 
 	const parsed = parseProgress(text);
-	if (parsed) return parsed;
+	if (parsed) {
+		if (parsed.session) {
+			// Upgrade a local legacy login once. Imported disks are already scrubbed.
+			remember(fs, parsed.session);
+			await fs.writeText(file, JSON.stringify({ ...parsed, session: null }, null, '\t'));
+		}
+		return { ...parsed, session: sessions.get(fs) ?? null };
+	}
 	// Corrupt file: heal it so the next load doesn't re-parse garbage.
 	const fresh = freshProgress();
 	await saveProgress(fs, fresh);
@@ -78,9 +99,15 @@ export async function loadProgress(fs: TerminalFS): Promise<DialerProgress> {
 }
 
 export async function saveProgress(fs: TerminalFS, progress: DialerProgress): Promise<void> {
+	remember(fs, progress.session);
 	const folder = await fs.getAppDataFolder('dialer');
-	if (!folder.ok) return; // no disk, no memory — the session just won't stick
-	await writeFile(fs, folder.value, PROGRESS_FILE, JSON.stringify(progress, null, '\t'));
+	if (!folder.ok) return;
+	await writeFile(
+		fs,
+		folder.value,
+		PROGRESS_FILE,
+		JSON.stringify({ ...progress, session: null }, null, '\t')
+	);
 	await writeFile(fs, folder.value, PHONEBOOK_FILE, renderPhonebook(progress));
 }
 

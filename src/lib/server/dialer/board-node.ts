@@ -120,6 +120,8 @@ export class DialerBoardNode extends DurableObject<BoardNodeEnv> {
 	}
 
 	async webSocketClose(ws: WebSocket): Promise<void> {
+		// Complete the close handshake for clients waiting to redial.
+		ws.close(1000);
 		const attachment = ws.deserializeAttachment() as SocketAttachment;
 		this.lastChatAt.delete(ws);
 		await this.flushMinutes(ws, attachment, true);

@@ -132,3 +132,60 @@ describe('phonebook bookkeeping', () => {
 		expect(sightNumber(freshProgress(), '55523', 'x').foundNumbers).toHaveLength(0);
 	});
 });
+
+describe('portable Dialer progress', () => {
+	it('keeps the current login out of progress and invalidates it on same-disk restore', async () => {
+		const fs = createDisk();
+		await saveProgress(fs, verifySystem(withSession(), 'foundry'));
+		expect((await appDataFile(fs, 'progress.json'))?.text).not.toContain(SESSION.token);
+		expect((await loadProgress(fs)).session).toEqual(SESSION);
+		const backup = await fs.exportBackup();
+		if (!backup.ok) throw new Error('export failed');
+		expect(JSON.stringify(backup.value)).not.toContain(SESSION.token);
+		expect((await fs.restoreBackup(backup.value)).ok).toBe(true);
+		expect(await loadProgress(fs)).toMatchObject({ session: null, verifiedSystems: ['foundry'] });
+	});
+
+	it('scrubs a legacy disk before opening Dialer, on load, and before committing a legacy restore', async () => {
+		const fs = createDisk();
+		await saveProgress(fs, freshProgress());
+		const file = await appDataFile(fs, 'progress.json');
+		if (!file) throw new Error('missing file');
+		const legacy = JSON.stringify({ session: SESSION, readPosts: ['intro'] });
+		await fs.writeText(file.id, legacy);
+		const backup = await fs.exportBackup();
+		if (!backup.ok) throw new Error('export failed');
+		expect(JSON.stringify(backup.value)).not.toContain(SESSION.token);
+		expect(fs.readText(file.id)).toEqual(legacy);
+		expect((await loadProgress(fs)).readPosts).toEqual(['intro']);
+		expect(fs.readText(file.id)).not.toContain(SESSION.token);
+		const node = backup.value.nodes.find((n) => n.id === file.id);
+		if (node?.kind !== 'file') throw new Error('missing backup file');
+		node.bodyRef = { kind: 'inline-text', text: legacy };
+		expect((await fs.restoreBackup(backup.value)).ok).toBe(true);
+		expect(fs.readText(file.id)).not.toContain(SESSION.token);
+		expect(await loadProgress(fs)).toMatchObject({
+			session: null,
+			handle: SESSION.handle,
+			readPosts: ['intro']
+		});
+	});
+});
+
+it('scrubs untagged legacy AppData while leaving unrelated progress files alone', async () => {
+	const fs = createDisk();
+	const folder = await fs.getAppDataFolder('dialer');
+	const other = await fs.getAppDataFolder('stats');
+	if (!folder.ok || !other.ok) throw new Error('missing folder');
+	const text = JSON.stringify({ session: SESSION, verifiedSystems: ['foundry'] });
+	const file = await fs.createFile(folder.value, 'progress.json', { text });
+	const unrelated = await fs.createFile(other.value, 'progress.json', { text });
+	const backup = await fs.exportBackup();
+	if (!backup.ok || !file.ok || !unrelated.ok) throw new Error('failed to set up disk');
+	expect(
+		JSON.stringify(backup.value.nodes.find((node) => node.id === file.value.id))
+	).not.toContain(SESSION.token);
+	expect((await fs.restoreBackup(backup.value)).ok).toBe(true);
+	expect(fs.readText(unrelated.value.id)).toBe(text);
+	expect(await loadProgress(fs)).toMatchObject({ session: null, verifiedSystems: ['foundry'] });
+});

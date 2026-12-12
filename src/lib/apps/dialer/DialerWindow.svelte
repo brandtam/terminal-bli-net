@@ -39,7 +39,7 @@
 		type DialerProgress,
 		type FoundNumber
 	} from './persistence';
-	import { connectNode, type NodeConnection } from './chat';
+	import { authenticateCall, connectNode, type NodeConnection } from './chat';
 	import {
 		blockLabel,
 		blockPrefixes,
@@ -78,7 +78,7 @@
 	// Session state lives outside $state on purpose: only key handlers read it,
 	// and every step replaces it wholesale.
 	let machine: MachineState | null = null;
-	/** Bearer session for /api/dialer/*; persisted in AppData progress.json. */
+	/** Bearer session for /api/dialer/*; kept in memory for this disk. */
 	let session: Session | null = null;
 	/** Bumped on every dial/hang-up so stale async work knows to stand down. */
 	let callSeq = 0;
@@ -171,7 +171,19 @@
 		progress = loaded;
 	});
 
+	const stopWatching = fs.watch(({ operation }) => {
+		if (operation !== 'restore') return;
+		session = null;
+		hangupToDial();
+		progress = freshProgress();
+		void loadProgress(fs).then((loaded) => {
+			progress = loaded;
+		});
+	});
+
 	lifecycle.onCleanup(() => {
+		stopWatching();
+		callSeq++;
 		clearScheduled();
 		window.clearTimeout(guardTimer);
 		node?.close();
@@ -390,9 +402,10 @@
 		// Dialing in verifies the system: it graduates found → verified, and its
 		// number leaves the ?UNVERIFIED? list.
 		await persist(verifySystem(progress, system.id));
+		if (seq !== callSeq) return;
 		// Live public boards get a node socket for presence, chat, and the clock.
-		if (check.mode === 'online' && check.session && system.live) {
-			openNode(system.id, check.session.token, seq);
+		if (check.mode === 'online' && check.session) {
+			joinBoard(system, check.session, seq);
 		}
 		applyResult(
 			connect(system, {
@@ -411,6 +424,10 @@
 		const mm = String(now.getMonth() + 1).padStart(2, '0');
 		const dd = String(now.getDate()).padStart(2, '0');
 		return `${yy}-${mm}-${dd}`;
+	}
+
+	function joinBoard(system: CanonSystem, value: Session, seq: number): void {
+		if (system.live && seq === callSeq) openNode(system.id, value.token, seq);
 	}
 
 	/** Open the board node socket; its events feed the machine via deliver(). */
@@ -472,13 +489,16 @@
 
 	/** Load stored progress and probe the trunk; expired sessions are shed here. */
 	async function checkLine(system: CanonSystem): Promise<LineCheck> {
+		const seq = callSeq;
 		const loaded = await loadProgress(fs);
+		if (seq !== callSeq) return { mode: 'local', session: null };
 		progress = loaded;
 		const stored = loaded.session;
 		const status = await api.probeLine(system.id, stored?.token);
 		if (status === 'local') return { mode: 'local', session: stored };
 		if (status === 'login') {
-			if (stored) await persist({ ...loaded, session: null });
+			if (stored && seq === callSeq && progress.session?.token === stored.token)
+				await persist({ ...loaded, session: null });
 			return { mode: 'online', session: null };
 		}
 		return { mode: 'online', session: stored };
@@ -507,6 +527,7 @@
 
 	/** Drop the line: carrier drop, NO CARRIER, back to the dial screen. */
 	function dropCarrier(): void {
+		callSeq++;
 		window.clearTimeout(guardTimer);
 		node?.close();
 		node = null;
@@ -606,32 +627,16 @@
 		const board = system.id;
 		const token = session?.token ?? '';
 		switch (request.kind) {
-			case 'login': {
-				const result = await api.login(request.handle, request.password);
-				if (result.ok) {
-					await keepSession(result.value);
-					return { kind: 'login', result: 'ok', handle: result.value.handle };
-				}
-				return {
-					kind: 'login',
-					result: result.error.kind === 'local' ? 'local' : 'no-carrier'
-				};
-			}
+			case 'login':
 			case 'register': {
-				const result = await api.register(
-					request.handle,
-					request.password,
-					request.questionnaire,
-					turnstileSiteKey
+				const seq = callSeq;
+				return authenticateCall(
+					request,
+					turnstileSiteKey,
+					() => seq === callSeq,
+					keepSession,
+					(value) => joinBoard(system, value, seq)
 				);
-				if (result.ok) {
-					await keepSession(result.value);
-					return { kind: 'register', result: 'ok', handle: result.value.handle };
-				}
-				if (result.error.kind === 'local') return { kind: 'register', result: 'local' };
-				const message =
-					result.error.kind === 'refused' ? result.error.message : 'THE LINE GARBLED THAT.';
-				return { kind: 'register', result: 'refused', message };
 			}
 			case 'topics': {
 				const result = await api.fetchTopics(board, token);
@@ -792,6 +797,8 @@
 	}
 
 	async function dropSession(): Promise<void> {
+		node?.close();
+		node = null;
 		session = null;
 		await persist({ ...progress, session: null });
 	}

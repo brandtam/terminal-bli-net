@@ -41,14 +41,18 @@ export function asString(value: unknown): string {
 	return typeof value === 'string' ? value : '';
 }
 
+export function bearerToken(request: Request): string {
+	const auth = request.headers.get('Authorization') ?? '';
+	return auth.startsWith('Bearer ') ? auth.slice('Bearer '.length).trim() : '';
+}
+
 /** The authenticated handle behind `Authorization: Bearer <token>`, or 401. */
 export async function requireSession(
 	env: DialerEnv,
 	request: Request,
 	now: Date = new Date()
 ): Promise<string> {
-	const auth = request.headers.get('Authorization') ?? '';
-	const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length).trim() : '';
+	const token = bearerToken(request);
 	const handle = token ? await validateSession(env.DIALER_DB, token, now) : null;
 	if (!handle) throw error(401, 'NO CARRIER');
 	return handle;

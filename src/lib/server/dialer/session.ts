@@ -3,7 +3,7 @@
  * Opaque bearer sessions (architecture item 4): 32 random bytes base64url; D1
  * stores only the SHA-256, so a leaked database can't mint valid tokens.
  * 30-day sliding expiry, bumped at most once a day so a busy caller doesn't
- * write on every request. The client keeps the token in AppData progress.json.
+ * write on every request. The client keeps the token in memory.
  */
 import { epochSeconds } from './auth';
 import { bytesToBase64Url, sha256Base64Url } from './encoding';
@@ -57,4 +57,45 @@ export async function validateSession(
 			.run();
 	}
 	return row.handle;
+}
+
+/** A random, single-upgrade credential. Only its digest crosses into D1. */
+export async function mintSocketTicket(
+	db: D1Database,
+	board: string,
+	token: string,
+	now: Date
+): Promise<string | null> {
+	if (!(await validateSession(db, token, now))) return null;
+	const ticket = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
+	const nowS = epochSeconds(now);
+	const [, insert] = await db.batch([
+		db.prepare('DELETE FROM socket_tickets WHERE expires_at <= ?1').bind(nowS),
+		db
+			.prepare(
+				`INSERT INTO socket_tickets(ticket_hash, session_hash, board, expires_at)
+			SELECT ?1, token_hash, ?2, ?3 FROM sessions WHERE token_hash = ?4 AND expires_at > ?5`
+			)
+			.bind(await sha256Base64Url(ticket), board, nowS + 30, await sha256Base64Url(token), nowS)
+	]);
+	return insert.meta.changes === 1 ? ticket : null;
+}
+
+/** Claim atomically and check the issuing session again at upgrade time. */
+export async function consumeSocketTicket(
+	db: D1Database,
+	board: string,
+	ticket: string,
+	now: Date
+): Promise<string | null> {
+	if (!ticket) return null;
+	const row = await db
+		.prepare(
+			`DELETE FROM socket_tickets
+		WHERE ticket_hash = ?1 AND board = ?2 AND expires_at > ?3
+		RETURNING (SELECT handle FROM sessions WHERE token_hash = socket_tickets.session_hash AND expires_at > ?3) AS handle`
+		)
+		.bind(await sha256Base64Url(ticket), board, epochSeconds(now))
+		.first<{ handle: string | null }>();
+	return row?.handle ?? null;
 }
