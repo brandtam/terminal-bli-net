@@ -18,7 +18,7 @@ export interface ModerationEnv {
 	DIALER_MODERATION_DAILY_CAP?: string;
 	/** Optional model override; defaults to the cheap fixed-cost pick below. */
 	DIALER_MODERATION_MODEL?: string;
-	/** Meters the daily cap; absent (node unit tests) skips metering. */
+	/** Required for live calls. */
 	DIALER_DB?: D1Database;
 }
 
@@ -44,16 +44,17 @@ export function moderationMode(env: Pick<ModerationEnv, 'DIALER_MODERATION'>): M
  * Counter rows are keyed by UTC date; the nightly cron prunes stale days.
  */
 async function overDailyCap(env: ModerationEnv): Promise<boolean> {
-	if (!env.DIALER_DB) return false;
+	if (!env.DIALER_DB) return true;
 	const raw = Number(env.DIALER_MODERATION_DAILY_CAP);
 	const cap = Number.isInteger(raw) && raw >= 0 ? raw : DEFAULT_DAILY_CAP;
+	if (cap === 0) return true;
 	const key = `moderation-calls:${new Date().toISOString().slice(0, 10)}`;
 	const row = await env.DIALER_DB.prepare(
 		`INSERT INTO meta (key, value) VALUES (?1, 1)
-		 ON CONFLICT(key) DO UPDATE SET value = value + 1
+		 ON CONFLICT(key) DO UPDATE SET value = value + 1 WHERE value < ?2
 		 RETURNING value`
 	)
-		.bind(key)
+		.bind(key, cap)
 		.first<{ value: number }>();
 	return (row?.value ?? Infinity) > cap;
 }
@@ -84,6 +85,7 @@ export async function moderateText(
 	if (mode === 'open') return 'ok';
 	if (
 		mode === 'hold' ||
+		text.length > MAX_INPUT_CHARS * 2 ||
 		(text.length > MAX_INPUT_CHARS && Array.from(text).length > MAX_INPUT_CHARS)
 	)
 		return 'unavailable';
@@ -93,7 +95,7 @@ export async function moderateText(
 
 	try {
 		if (await overDailyCap(env)) {
-			console.error('[dialer moderation] daily call cap reached');
+			console.error('[dialer moderation] daily call budget unavailable');
 			return 'unavailable';
 		}
 		const response = await fetch(API_URL, {

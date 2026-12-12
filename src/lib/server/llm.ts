@@ -98,12 +98,22 @@ function tokenCountForUsage(usage: LlmTokenUsage): number {
 	);
 }
 
-function usageChunk(usage: LlmTokenUsage): TextChunk {
-	return {
-		type: 'done',
-		tokenCount: tokenCountForUsage(usage),
-		usage
-	};
+function validTokenCount(count: number): boolean {
+	return Number.isSafeInteger(count) && count >= 0;
+}
+
+function completionChunk(usage: LlmTokenUsage | undefined): TextChunk {
+	// An incomplete usage report must leave the full hold in place.
+	if (
+		!usage ||
+		!validTokenCount(usage.inputTokens) ||
+		!validTokenCount(usage.outputTokens) ||
+		!validTokenCount(usage.cacheCreationInputTokens ?? 0) ||
+		!validTokenCount(usage.cacheReadInputTokens ?? 0)
+	) {
+		return { type: 'done', tokenCount: 0 };
+	}
+	return { type: 'done', tokenCount: tokenCountForUsage(usage), usage };
 }
 
 function usageOnlyChunk(usage: LlmTokenUsage): TextChunk {
@@ -218,17 +228,12 @@ async function streamAnthropicCompletion(
 
 				stream.on('finalMessage', (message) => {
 					if (finished || !message.usage) return;
-					const usageDetails = message.usage as {
-						input_tokens?: number;
-						output_tokens?: number;
-						cache_creation_input_tokens?: number;
-						cache_read_input_tokens?: number;
-					};
+					const usageDetails = message.usage;
 					usage = {
 						provider,
 						model,
-						inputTokens: usageDetails.input_tokens ?? 0,
-						outputTokens: usageDetails.output_tokens ?? 0,
+						inputTokens: usageDetails.input_tokens,
+						outputTokens: usageDetails.output_tokens,
 						cacheCreationInputTokens: usageDetails.cache_creation_input_tokens || undefined,
 						cacheReadInputTokens: usageDetails.cache_read_input_tokens || undefined
 					};
@@ -241,7 +246,7 @@ async function streamAnthropicCompletion(
 				});
 
 				stream.on('end', () => {
-					finish(usage ? usageChunk(usage) : { type: 'done', tokenCount: 0 });
+					finish(completionChunk(usage));
 				});
 			} catch (err) {
 				console.error('[llm] Anthropic completion error:', err);
@@ -288,17 +293,21 @@ async function streamOpenAICompletion(
 
 					if (chunk.usage) {
 						const cachedTokens = chunk.usage.prompt_tokens_details?.cached_tokens ?? 0;
+						if (!validTokenCount(chunk.usage.prompt_tokens) || !validTokenCount(cachedTokens)) {
+							usage = undefined;
+							continue;
+						}
 						usage = {
 							provider,
 							model,
-							inputTokens: Math.max(0, (chunk.usage.prompt_tokens ?? 0) - cachedTokens),
+							inputTokens: chunk.usage.prompt_tokens - cachedTokens,
 							cacheReadInputTokens: cachedTokens || undefined,
-							outputTokens: chunk.usage.completion_tokens ?? 0
+							outputTokens: chunk.usage.completion_tokens
 						};
 					}
 				}
 
-				controller.enqueue(usage ? usageChunk(usage) : { type: 'done', tokenCount: 0 });
+				controller.enqueue(completionChunk(usage));
 				controller.close();
 			} catch (err) {
 				console.error('[llm] OpenAI completion error:', err);

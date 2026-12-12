@@ -65,11 +65,14 @@ export class DialerBoardNode extends DurableObject<BoardNodeEnv> {
 		const handle = request.headers.get('X-Dialer-Handle');
 		if (!handle) return new Response('NO CARRIER', { status: 401 });
 		if (this.ctx.getWebSockets().length >= BOARD_MAX_CALLERS) {
-			// Real occupancy; the client layers ~5% random BUSY on top for flavor.
 			return new Response('BUSY', { status: 503 });
 		}
-
+		// D1 yields to other upgrades. Recheck after it returns, with no
+		// intervening await before acceptWebSocket.
 		const baseMinutes = await this.minutesToday(handle);
+		if (this.ctx.getWebSockets().length >= BOARD_MAX_CALLERS) {
+			return new Response('BUSY', { status: 503 });
+		}
 		if (baseMinutes >= DAILY_MINUTES_BUDGET) {
 			return new Response("TIME'S UP -- CALL BACK TOMORROW", { status: 403 });
 		}

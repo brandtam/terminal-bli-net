@@ -1,70 +1,15 @@
 import { hourlyRateWindow } from '$lib/server/spend';
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { validateChatTimezone } from '$lib/server/chat-session';
+import { readSubscription, type SubscribePayload } from '$lib/server/subscription';
 import { loadPublicContentCatalog } from '$lib/server/content-catalog';
 
-const MAX_SUBSCRIPTIONS = 50;
 const DEFAULT_SUBSCRIBE_RATE_LIMIT_PER_HOUR = 5;
-
-interface SubscribePayload {
-	email: string;
-	timezone: string;
-	shows: string[];
-}
 
 interface SubscribeRouteEnv {
 	KV: KVNamespace;
 	REMINDER_SERVICE?: Fetcher;
 	REMINDER_SUBSCRIBE_RATE_LIMIT_PER_HOUR?: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function validateEmail(raw: unknown): string {
-	if (typeof raw !== 'string') {
-		throw error(400, 'email is required');
-	}
-	const email = raw.trim().toLowerCase();
-	if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-		throw error(400, 'email is invalid');
-	}
-	return email;
-}
-
-function validateShows(raw: unknown): string[] {
-	if (!Array.isArray(raw)) {
-		throw error(400, 'shows must be an array');
-	}
-	const shows = raw.map((show) => (typeof show === 'string' ? show.trim() : '')).filter(Boolean);
-	if (shows.length === 0) {
-		throw error(400, 'shows must include at least one show');
-	}
-	if (shows.length > MAX_SUBSCRIPTIONS) {
-		throw error(400, `shows exceeds max of ${MAX_SUBSCRIPTIONS}`);
-	}
-	return [...new Set(shows)];
-}
-
-function parseSubscribePayload(raw: unknown): SubscribePayload {
-	if (!isRecord(raw)) {
-		throw error(400, 'Request body must be a JSON object');
-	}
-
-	let timezone: string;
-	try {
-		timezone = validateChatTimezone(raw.timezone);
-	} catch (err) {
-		throw error(400, err instanceof Error ? err.message : 'timezone is invalid');
-	}
-
-	return {
-		email: validateEmail(raw.email),
-		timezone,
-		shows: validateShows(raw.shows)
-	};
 }
 
 function validateKnownShows(shows: string[]): void {
@@ -113,14 +58,12 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	await enforceSubscribeRateLimit(env, getClientAddress());
 
-	let body: unknown;
+	let payload: SubscribePayload;
 	try {
-		body = await request.json();
-	} catch {
-		throw error(400, 'Invalid JSON body');
+		payload = await readSubscription(request);
+	} catch (err) {
+		throw error(400, err instanceof Error ? err.message : 'Invalid subscription request');
 	}
-
-	const payload = parseSubscribePayload(body);
 	validateKnownShows(payload.shows);
 	const upstream = await env.REMINDER_SERVICE.fetch('https://reminder.internal/subscribe', {
 		method: 'POST',

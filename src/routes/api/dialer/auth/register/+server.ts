@@ -3,32 +3,20 @@ import type { RequestHandler } from './$types';
 import { verifyTurnstileTokenResult } from '$lib/server/turnstile';
 import { registerCaller } from '$lib/server/dialer/auth';
 import { mintSession } from '$lib/server/dialer/session';
-import { dialerEnv } from '$lib/server/dialer/guard';
-
-interface RegisterBody {
-	handle?: string;
-	password?: string;
-	turnstileToken?: string;
-	questionnaire?: unknown;
-}
+import { asString, dialerEnv, readDialerBody } from '$lib/server/dialer/guard';
 
 /** Require fresh Turnstile proof for each registration outside keyless development. */
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const env = dialerEnv(platform);
 
-	let body: RegisterBody;
-	try {
-		body = (await request.json()) as RegisterBody;
-	} catch {
-		throw error(400, 'BAD REQUEST');
-	}
+	const body = await readDialerBody(request);
 
 	if (!env.TURNSTILE_SECRET?.trim()) {
 		if (!import.meta.env.DEV) throw error(503, 'REGISTRATION UNAVAILABLE');
 	} else {
 		const verdict = await verifyTurnstileTokenResult(
 			env.TURNSTILE_SECRET,
-			body.turnstileToken ?? '',
+			asString(body.turnstileToken),
 			getClientAddress()
 		);
 		if (verdict === 'invalid') throw error(403, 'REGISTRATION REFUSED');
@@ -40,8 +28,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const now = new Date();
 	const result = await registerCaller(
 		env.DIALER_DB,
-		body.handle ?? '',
-		body.password ?? '',
+		asString(body.handle),
+		asString(body.password),
 		body.questionnaire === undefined ? null : JSON.stringify(body.questionnaire),
 		now
 	);

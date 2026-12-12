@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { dialerEnv, requireSession, withBoardNode } from './guard';
+import { dialerEnv, readDialerBody, requireSession, withBoardNode } from './guard';
 import { isForcedLocal, type DialerEnv } from './env';
 import { epochSeconds } from './auth';
 
@@ -119,4 +119,9 @@ describe('withBoardNode', () => {
 			consoleError.mockRestore();
 		}
 	});
+});
+
+it.each(['null', '[]', '42', '{'])('rejects invalid Dialer request bodies (%s)', async (body) => {
+	const request = new Request('https://terminal/api/dialer', { method: 'POST', body });
+	await expect(readDialerBody(request)).rejects.toMatchObject({ status: 400 });
 });

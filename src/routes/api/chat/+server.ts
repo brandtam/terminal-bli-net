@@ -11,7 +11,8 @@ import type {
 } from '$lib/server/spend-ledger';
 import { evaluateChatGate } from '$lib/server/turnstile';
 import { loadContentCatalog } from '$lib/server/content-catalog';
-import { createChatSession, validateChatTimezone } from '$lib/server/chat-session';
+import { validateTimezone } from '$lib/server/subscription';
+import { createChatSession } from '$lib/server/chat-session';
 import type { ChatMessage, LlmProvider, LlmTokenUsage, TextChunk } from '$lib/types';
 import type { LlmProviderConfig } from '$lib/server/llm';
 
@@ -203,13 +204,12 @@ function sseResponse(
 	},
 	extraHeaders?: Record<string, string>
 ): Response {
-	const encoder = new TextEncoder();
 	let clientConnected = true;
 
 	async function drain(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
 		const send = (payload: unknown) => {
 			if (clientConnected) {
-				controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+				controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
 			}
 		};
 		const reader = source.getReader();
@@ -302,7 +302,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const messages = validateMessages(rawMessages);
 	let timezone: string;
 	try {
-		timezone = validateChatTimezone(rawTimezone);
+		timezone = validateTimezone(rawTimezone);
 	} catch (e) {
 		throw error(400, e instanceof Error ? e.message : 'timezone is invalid');
 	}
@@ -325,7 +325,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		throw error(chatSession.status, chatSession.reason ?? 'Chat is not available');
 	}
 
-	// Per-IP fairness throttle (approximate, KV) — unchanged.
+	// Per-IP fairness throttle (approximate, KV).
 	const gate = await canRespond(
 		{ kv: env.KV, rateLimitPerHour: parseRateLimitPerHour(env.RATE_LIMIT_PER_HOUR) },
 		ip

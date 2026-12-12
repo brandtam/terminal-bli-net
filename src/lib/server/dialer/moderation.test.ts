@@ -20,7 +20,7 @@ function fakeCounterDb(startAt = 0) {
 	} as unknown as D1Database;
 }
 
-const LIVE = { DIALER_MODERATION: 'live', ANTHROPIC_API_KEY: 'k' };
+const LIVE = { DIALER_MODERATION: 'live', ANTHROPIC_API_KEY: 'k', DIALER_DB: fakeCounterDb() };
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -109,6 +109,13 @@ describe('moderateText', () => {
 
 		const junk = { ...LIVE, DIALER_MODERATION_DAILY_CAP: 'lots', DIALER_DB: fakeCounterDb() };
 		expect(await moderateText(junk, 'BBS post', 'x')).toBe('ok');
+	});
+
+	it('holds live reviews without a counter', async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		expect(await moderateText({ ...LIVE, DIALER_DB: undefined }, 'post', 'x')).toBe('unavailable');
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it('a broken counter fails closed, not open', async () => {

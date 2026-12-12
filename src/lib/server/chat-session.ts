@@ -16,22 +16,6 @@ export interface ChatSessionResult {
 	airing?: AiringSlot;
 }
 
-export function validateChatTimezone(raw: unknown): string {
-	if (typeof raw !== 'string' || raw.trim() === '') {
-		throw new Error('timezone is required');
-	}
-
-	const timezone = raw.trim();
-
-	try {
-		new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(new Date(0));
-	} catch {
-		throw new Error(`timezone "${timezone}" is invalid`);
-	}
-
-	return timezone;
-}
-
 export function findAiringSlotForShow(
 	showSlug: string,
 	channels: Channel[],

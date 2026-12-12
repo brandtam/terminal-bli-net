@@ -14,9 +14,10 @@
  * post cooldown.
  *
  * Upload write order is R2 object first, then D1 row; a crash between the two
- * leaves an orphan object the nightly sweep collects. Delete order is the
- * reverse (R2 first, then row) for the same reason.
+ * leaves an orphan object the nightly sweep collects. Deletion removes R2
+ * first so a failed object delete can be retried.
  */
+import { normalizeBody } from './text';
 import { epochSeconds } from './auth';
 import type { PublicBoard } from './boards';
 
@@ -94,8 +95,9 @@ export async function uploadTextFile(
 	const name = canonicalFileName(input.name);
 	if (!name) return { ok: false, reason: 'invalid-name' };
 	if (input.kind !== 'txt' && input.kind !== 'md') return { ok: false, reason: 'invalid-kind' };
-	const body = cleanFileBody(input.body);
-	if (!body) return { ok: false, reason: 'invalid-body' };
+	const body = normalizeBody(input.body).trimEnd();
+	const size = new TextEncoder().encode(body).length;
+	if (!size || size > TEXT_MAX_BYTES) return { ok: false, reason: 'invalid-body' };
 
 	if (await nameTaken(db, board, name)) return { ok: false, reason: 'duplicate-name' };
 	if (!(await claimUploadSlot(db, uploader))) return { ok: false, reason: 'daily-limit' };
@@ -106,16 +108,7 @@ export async function uploadTextFile(
 			`INSERT INTO files (id, board, name, kind, size, uploader, body_text, r2_key, downloads, created_at, flagged)
 			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 1)`
 		)
-		.bind(
-			id,
-			board,
-			name,
-			input.kind,
-			new TextEncoder().encode(body).length,
-			uploader,
-			body,
-			epochSeconds(now)
-		)
+		.bind(id, board, name, input.kind, size, uploader, body, epochSeconds(now))
 		.run();
 	return { ok: true, id };
 }
@@ -265,18 +258,6 @@ export function canonicalFileName(raw: string): string | null {
 	return FILE_NAME_RE.test(name) ? name : null;
 }
 
-/** File body text: same normalization as post bodies, bigger budget. */
-function cleanFileBody(raw: string): string {
-	const body = raw
-		.replace(/\r\n?/g, '\n')
-		.replace(/\t/g, ' ')
-		// eslint-disable-next-line no-control-regex
-		.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
-		.replace(/\s+$/, '');
-	if (body.length === 0 || new TextEncoder().encode(body).length > TEXT_MAX_BYTES) return '';
-	return body;
-}
-
 function toSummary(row: {
 	id: string;
 	name: string;
@@ -333,6 +314,7 @@ export function verifyCgaPng(bytes: Uint8Array): PngVerdict {
 		if (length > bytes.length - dataStart - 4) return { ok: false, reason: 'truncated' };
 
 		if (type === 'IHDR') {
+			if (offset !== 8 || length !== 13) return { ok: false, reason: 'bad-header' };
 			const width = view.getUint32(dataStart);
 			const height = view.getUint32(dataStart + 4);
 			const bitDepth = bytes[dataStart + 8];
@@ -344,7 +326,8 @@ export function verifyCgaPng(bytes: Uint8Array): PngVerdict {
 			}
 			dims = { width, height };
 		} else if (type === 'PLTE') {
-			if (length % 3 !== 0 || length / 3 > 16) return { ok: false, reason: 'bad-palette' };
+			if (!dims || paletteOk || sawIdat || !length || length % 3 !== 0 || length / 3 > 16)
+				return { ok: false, reason: 'bad-palette' };
 			for (let i = dataStart; i < dataStart + length; i += 3) {
 				const rgb = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
 				if (!CGA_PALETTE.has(rgb)) return { ok: false, reason: 'off-palette' };
@@ -356,13 +339,14 @@ export function verifyCgaPng(bytes: Uint8Array): PngVerdict {
 		} else if (type === 'IDAT') {
 			sawIdat = true;
 		} else if (type === 'IEND') {
-			break;
+			if (length !== 0 || dataStart + 4 !== bytes.length) return { ok: false, reason: 'bad-end' };
+			if (!dims) return { ok: false, reason: 'no-header' };
+			if (!paletteOk) return { ok: false, reason: 'no-palette' };
+			if (!sawIdat) return { ok: false, reason: 'no-image-data' };
+			return { ok: true, ...dims };
 		}
 		offset = dataStart + length + 4;
 	}
 
-	if (!dims) return { ok: false, reason: 'no-header' };
-	if (!paletteOk) return { ok: false, reason: 'no-palette' };
-	if (!sawIdat) return { ok: false, reason: 'no-image-data' };
-	return { ok: true, ...dims };
+	return { ok: false, reason: 'truncated' };
 }

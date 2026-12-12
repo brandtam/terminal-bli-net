@@ -28,3 +28,18 @@ it.each([undefined, ' ', 'fixture'])(
 		expect(fetchMock).toHaveBeenCalledTimes(secret?.trim() ? 2 : 0);
 	}
 );
+
+it('rejects non-string passwords before hashing or writing credentials', async () => {
+	vi.stubEnv('DEV', true);
+	const prepare = vi.fn();
+	const request = new Request('https://terminal/api/dialer/auth/register', {
+		method: 'POST',
+		body: JSON.stringify({ handle: 'TEST', password: 12345 })
+	});
+	await expect(
+		POST({ request, platform: { env: { DIALER_DB: { prepare } } } } as unknown as Parameters<
+			typeof POST
+		>[0])
+	).rejects.toMatchObject({ status: 400 });
+	expect(prepare).not.toHaveBeenCalled();
+});

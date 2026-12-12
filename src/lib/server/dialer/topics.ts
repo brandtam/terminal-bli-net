@@ -11,6 +11,7 @@
  * enforced as an atomic claim on callers.last_post_at so concurrent requests
  * can't both win.
  */
+import { normalizeBody } from './text';
 import { epochSeconds } from './auth';
 import { BOARD_SECTIONS, type PublicBoard } from './boards';
 
@@ -257,12 +258,6 @@ function cleanLine(raw: string): string {
  * Empty or oversized bodies come back '' (invalid).
  */
 function cleanBody(raw: string): string {
-	const body = raw
-		.replace(/\r\n?/g, '\n')
-		.replace(/\t/g, ' ')
-		// eslint-disable-next-line no-control-regex
-		.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
-		.trim();
-	if (body.length === 0 || body.length > BODY_MAX_CHARS) return '';
-	return body;
+	const body = normalizeBody(raw).trim();
+	return body.length <= BODY_MAX_CHARS ? body : '';
 }

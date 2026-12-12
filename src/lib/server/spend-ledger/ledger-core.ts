@@ -195,51 +195,24 @@ export class LedgerCore {
 		return this.heldMonthly.get(monthlyKey(monthKey, provider)) ?? 0;
 	}
 
-	private heldDailyUsdAt(dayKey: string, now: Date): number {
-		const cutoff = now.getTime();
-		let sum = 0;
-		for (const res of this.reservations.values()) {
-			if (res.dayKey === dayKey && (this.commitExpired || res.expiresAt > cutoff)) sum += res.usd;
-		}
-		return sum;
-	}
-
-	private heldMonthlyUsdAt(monthKey: string, provider: LlmProvider, now: Date): number {
-		const cutoff = now.getTime();
-		let sum = 0;
-		for (const res of this.reservations.values()) {
-			if (
-				res.monthKey === monthKey &&
-				res.provider === provider &&
-				(this.commitExpired || res.expiresAt > cutoff)
-			) {
-				sum += res.usd;
-			}
-		}
-		return sum;
-	}
-
-	private activeReservationCountAt(now: Date): number {
-		const cutoff = now.getTime();
-		let count = 0;
-		for (const res of this.reservations.values()) {
-			if (this.commitExpired || res.expiresAt > cutoff) count += 1;
-		}
-		return count;
-	}
-
 	private deny(reason: CeilingId, detail: string): ReserveResult {
 		this.emit({ type: 'deny', reason, detail });
 		return { ok: false, reason, detail };
 	}
 
 	reserve(req: ReserveRequest, now: Date): ReserveResult {
-		if (this.isClosedDay(utcDayKey(now)))
-			return this.deny('daily-spend', 'Admission day has closed.');
+		if (
+			!Number.isSafeInteger(req.maxInputTokens) ||
+			req.maxInputTokens < 0 ||
+			!Number.isSafeInteger(req.maxOutputTokens) ||
+			req.maxOutputTokens < 0
+		) {
+			throw new Error('Invalid token bounds for reservation');
+		}
+		const dayKey = utcDayKey(now);
+		if (this.isClosedDay(dayKey)) return this.deny('daily-spend', 'Admission day has closed.');
 		this.purgeExpired(now);
 		this.pruneHistory(now);
-
-		const dayKey = utcDayKey(now);
 		const monthKey = utcMonthKey(now);
 		const daily = this.committedDaily.get(dayKey) ?? { usd: 0, requests: 0 };
 
@@ -259,6 +232,7 @@ export class LedgerCore {
 		const planned: ProviderReservation[] = [];
 
 		for (const candidate of req.candidates) {
+			if (!LLM_PROVIDERS.includes(candidate.provider)) throw new Error('Unknown provider');
 			const worst = worstCaseCostUsd(candidate.model, req.maxInputTokens, req.maxOutputTokens);
 
 			// Global daily spend — provider-independent. A later candidate can be
@@ -370,9 +344,19 @@ export class LedgerCore {
 		for (const provider of LLM_PROVIDERS) {
 			monthly[provider] = {
 				spentUsd: this.committedMonthly.get(monthlyKey(monthKey, provider)) ?? 0,
-				reservedUsd: this.heldMonthlyUsdAt(monthKey, provider, now),
+				reservedUsd: 0,
 				capUsd: this.ceilings.monthlyProviderUsd[provider]
 			};
+		}
+
+		// Status is read-only. Provisional holds can expire between mutations.
+		let reservedUsd = 0;
+		let activeReservations = 0;
+		for (const res of this.reservations.values()) {
+			if (!this.commitExpired && res.expiresAt <= now.getTime()) continue;
+			activeReservations++;
+			if (res.dayKey === dayKey) reservedUsd += res.usd;
+			if (res.monthKey === monthKey) monthly[res.provider].reservedUsd += res.usd;
 		}
 
 		return {
@@ -380,13 +364,13 @@ export class LedgerCore {
 			month: monthKey,
 			daily: {
 				spentUsd: daily.usd,
-				reservedUsd: this.heldDailyUsdAt(dayKey, now),
+				reservedUsd,
 				requests: daily.requests,
 				spendCapUsd: this.ceilings.dailySpendUsd,
 				requestCap: this.ceilings.dailyRequests
 			},
 			monthly,
-			activeReservations: this.activeReservationCountAt(now)
+			activeReservations
 		};
 	}
 

@@ -1,7 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { isPublicBoard } from '$lib/server/dialer/boards';
-import { asString, dialerEnv, requireSession } from '$lib/server/dialer/guard';
+import { asString, dialerEnv, readDialerBody, requireSession } from '$lib/server/dialer/guard';
 import {
 	IMAGE_MAX_BYTES,
 	listFiles,
@@ -20,14 +20,6 @@ export const GET: RequestHandler = async ({ params, request, platform }) => {
 	return json({ files: await listFiles(env.DIALER_DB, params.board) });
 };
 
-interface UploadBody {
-	name?: unknown;
-	kind?: unknown;
-	body?: unknown;
-	/** PNG bytes, base64 — already dithered by the client; the server verifies. */
-	dataBase64?: unknown;
-}
-
 /**
  * Upload a file. Writes land hidden, then moderation decides: OK → visible
  * (and the ratio credits are earned), REJECT → refused in-fiction, seam down
@@ -40,12 +32,7 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
 	if (!isPublicBoard(params.board)) throw error(404, 'NO SUCH BOARD');
 	const board = params.board;
 
-	let body: UploadBody;
-	try {
-		body = (await request.json()) as UploadBody;
-	} catch {
-		throw error(400, 'BAD REQUEST');
-	}
+	const body = await readDialerBody(request);
 
 	const now = new Date();
 	const kind = asString(body.kind);

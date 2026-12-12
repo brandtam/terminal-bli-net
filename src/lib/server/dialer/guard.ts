@@ -36,6 +36,12 @@ export async function withBoardNode<T>(run: () => Promise<T>): Promise<T> {
 	}
 }
 
+export async function readDialerBody(request: Request): Promise<Record<string, unknown>> {
+	const body: unknown = await request.json().catch(() => null);
+	if (!body || typeof body !== 'object' || Array.isArray(body)) throw error(400, 'BAD REQUEST');
+	return body as Record<string, unknown>;
+}
+
 /** A JSON body field as a string — anything else (number, object, absent) is ''. */
 export function asString(value: unknown): string {
 	return typeof value === 'string' ? value : '';

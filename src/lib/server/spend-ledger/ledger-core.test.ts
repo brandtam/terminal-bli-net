@@ -300,3 +300,18 @@ it('does not reopen a pruned daily budget for a delayed reserve', () => {
 	core.reserve(OPENAI_800K_INPUT, new Date('2026-06-12T00:00:00Z'));
 	expect(core.reserve(OPENAI_800K_INPUT, NOW).ok).toBe(false);
 });
+
+it('refuses malformed holds without changing the available budget', () => {
+	const core = makeCore({ dailySpendUsd: 0.15 });
+	for (const invalid of [
+		{ maxInputTokens: -1 },
+		{ maxOutputTokens: NaN },
+		{ maxInputTokens: 0.5 },
+		{ candidates: [{ ...OPENAI, model: 'constructor' }] }
+	]) {
+		expect(() => core.reserve({ ...OPENAI_800K_INPUT, ...invalid }, NOW)).toThrow();
+	}
+	expect(core.status(NOW).activeReservations).toBe(0);
+	expect(core.reserve(OPENAI_800K_INPUT, NOW).ok).toBe(true);
+	expect(core.reserve(OPENAI_800K_INPUT, NOW).ok).toBe(false);
+});

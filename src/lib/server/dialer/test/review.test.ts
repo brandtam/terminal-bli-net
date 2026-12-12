@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { env } from './env';
 import { registerCaller } from '../auth';
 import { dialerNightly } from '../cron';
-import { reviewFile, reviewPost } from '../moderation';
+import { moderateText, reviewFile, reviewPost } from '../moderation';
 import { createPost, createTopic, listTopics } from '../topics';
 import {
 	listFiles,
@@ -145,4 +145,18 @@ it('rolls back an interrupted approval and pays once across competing retries', 
 	await Promise.all([setFileVisible(db, file.id), setFileVisible(db, file.id)]);
 	expect(await credits(handle)).toBe(3 + UPLOAD_CREDITS);
 	expect((await listFiles(db, board)).some((f) => f.id === file.id)).toBe(true);
+});
+
+it('stops incrementing the D1 counter when the live review budget is exhausted', async () => {
+	const key = 'moderation-calls:' + new Date().toISOString().slice(0, 10);
+	await db.prepare('DELETE FROM meta WHERE key = ?1').bind(key).run();
+	const provider = vi.fn(async () => Response.json({ content: [{ type: 'text', text: 'OK' }] }));
+	vi.stubGlobal('fetch', provider);
+	const limited = { ...live, DIALER_MODERATION_DAILY_CAP: '1' };
+	expect(await moderateText(limited, 'post', 'one')).toBe('ok');
+	expect(await moderateText(limited, 'post', 'two')).toBe('unavailable');
+	expect(provider).toHaveBeenCalledOnce();
+	expect(await db.prepare('SELECT value FROM meta WHERE key = ?1').bind(key).first('value')).toBe(
+		1
+	);
 });

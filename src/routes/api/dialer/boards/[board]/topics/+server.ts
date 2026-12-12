@@ -1,7 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { isPublicBoard } from '$lib/server/dialer/boards';
-import { asString, dialerEnv, requireSession } from '$lib/server/dialer/guard';
+import { asString, dialerEnv, readDialerBody, requireSession } from '$lib/server/dialer/guard';
 import {
 	createTopic,
 	listTopics,
@@ -20,24 +20,13 @@ export const GET: RequestHandler = async ({ params, request, platform }) => {
 	return json({ topics: await listTopics(env.DIALER_DB, params.board) });
 };
 
-interface NewTopicBody {
-	section?: unknown;
-	title?: unknown;
-	body?: unknown;
-}
-
 /** Start a topic (with its first post). Refusals answer in-fiction. */
 export const POST: RequestHandler = async ({ params, request, platform }) => {
 	const env = dialerEnv(platform);
 	const handle = await requireSession(env, request);
 	if (!isPublicBoard(params.board)) throw error(404, 'NO SUCH BOARD');
 
-	let body: NewTopicBody;
-	try {
-		body = (await request.json()) as NewTopicBody;
-	} catch {
-		throw error(400, 'BAD REQUEST');
-	}
+	const body = await readDialerBody(request);
 
 	const now = new Date();
 	const result = await createTopic(

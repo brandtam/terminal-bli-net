@@ -38,9 +38,6 @@ interface SubscriberRow {
 	email: string;
 	timezone: string;
 	show_subscriptions: string;
-	status: 'pending' | 'active';
-	unsubscribe_token: string;
-	confirmation_token: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,7 +195,7 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 				const reminder = composeReminder({
 					showName: candidate.showName,
 					characterName: candidate.characterName,
-					characterPrompt: `greeting": ${JSON.stringify(candidate.characterGreeting)}`,
+					characterGreeting: candidate.characterGreeting,
 					signedReplyAddr,
 					nextAirTime: candidate.nextAirTime
 				});
@@ -235,7 +232,7 @@ export class ReminderAgent extends Agent<ReminderAgentEnv> {
 
 	private loadSubscribers(): ReminderSubscriber[] {
 		return this.sql<SubscriberRow>`
-			SELECT email, timezone, show_subscriptions, status, unsubscribe_token, confirmation_token
+			SELECT email, timezone, show_subscriptions
 			FROM subscribers
 			WHERE status = 'active'
 		`.map((row) => {

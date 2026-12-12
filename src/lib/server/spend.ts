@@ -1,15 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 
-/**
- * Per-IP rate throttle + model pricing.
- *
- * Dollar ceilings are owned by the Spend Ledger now (see
- * `src/lib/server/spend-ledger/`, docs/adr/0005); the superseded KV monthly
- * spend counters were removed. What remains here is the approximate per-IP
- * hourly rate throttle (a fairness control, not a money guarantee) and the
- * canonical model pricing table the ledger reuses for cost.
- */
-
+// The ledger enforces dollar ceilings. KV only provides an approximate per-IP throttle.
 import type { LlmTokenUsage } from '$lib/types';
 
 // ---------------------------------------------------------------------------
@@ -87,12 +78,6 @@ export function hourlyRateWindow(prefix: 'rate' | 'subscribe-rate', ip: string, 
 // Public API
 // ---------------------------------------------------------------------------
 
-/**
- * Check whether the request should be allowed to proceed.
- *
- * This is only a request throttle. Per-provider budget gates are checked by
- * the shared LLM client so it can fall back provider-by-provider.
- */
 export async function canRespond(config: SpendConfig, ip: string): Promise<CanRespondResult> {
 	const rateRaw = await config.kv.get(rateLimitKey(ip));
 	const currentRate = rateRaw ? parseInt(rateRaw, 10) : 0;
@@ -119,11 +104,10 @@ export async function recordMessage(kv: KVNamespace, ip: string): Promise<void> 
 }
 
 export function getModelPricing(model: string): ModelPricing {
-	const pricing = MODEL_PRICING_USD_PER_MILLION[model];
-	if (!pricing) {
+	if (typeof model !== 'string' || !Object.hasOwn(MODEL_PRICING_USD_PER_MILLION, model)) {
 		throw new Error(`No token pricing configured for model "${model}"`);
 	}
-	return pricing;
+	return MODEL_PRICING_USD_PER_MILLION[model];
 }
 
 export function calculateTokenCostUsd(usage: LlmTokenUsage): number {
