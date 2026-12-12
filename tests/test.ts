@@ -125,7 +125,8 @@ test('About This Terminal shows version', async ({ page }) => {
 	const aboutWindow = page.locator('.about-terminal');
 	await expect(aboutWindow).toBeVisible();
 	await expect(aboutWindow).toContainText('Terminal');
-	await expect(aboutWindow).toContainText('v1.0.0');
+	const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+	await expect(aboutWindow.locator('.about-version')).toHaveText(`System Software v${version}`);
 });
 
 test('Computer Store opens from the dock', async ({ page }) => {
