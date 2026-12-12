@@ -1,4 +1,5 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
+import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { createEmailActionToken } from '../../../src/lib/server/email-composer';
 import type { PublicContentCatalog } from '../../../src/lib/server/content-catalog';

@@ -33,8 +33,7 @@ export type PrefField =
 	| { kind: 'text'; key: string; label: string; placeholder?: string };
 
 export type PreferencesSpec =
-	| { kind: 'window'; windowId: string }
-	| { kind: 'fields'; fields: PrefField[] };
+	{ kind: 'window'; windowId: string } | { kind: 'fields'; fields: PrefField[] };
 
 export interface StatusExtra {
 	label: string;

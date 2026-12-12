@@ -56,16 +56,20 @@
 			class="desktop-context-item"
 			onclick={() => {
 				onopen?.();
-			}}>Open</button
+			}}
 		>
+			Open
+		</button>
 		{#if canAlias}
 			<div class="desktop-context-sep"></div>
 			<button
 				class="desktop-context-item"
 				onclick={() => {
 					onalias?.();
-				}}>Make Alias</button
+				}}
 			>
+				Make Alias
+			</button>
 		{/if}
 		{#if canTrash}
 			<div class="desktop-context-sep"></div>
@@ -73,8 +77,10 @@
 				class="desktop-context-item"
 				onclick={() => {
 					ontrash?.();
-				}}>Move to Trash</button
+				}}
 			>
+				Move to Trash
+			</button>
 		{/if}
 	</div>
 {/if}

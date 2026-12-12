@@ -42,11 +42,9 @@ export interface PostView {
 
 export type WriteFailure = 'invalid-section' | 'invalid-title' | 'invalid-body' | 'cooldown';
 export type CreateTopicResult =
-	| { ok: true; topicId: number; postId: number }
-	| { ok: false; reason: WriteFailure };
+	{ ok: true; topicId: number; postId: number } | { ok: false; reason: WriteFailure };
 export type CreatePostResult =
-	| { ok: true; postId: number }
-	| { ok: false; reason: WriteFailure | 'no-topic' };
+	{ ok: true; postId: number } | { ok: false; reason: WriteFailure | 'no-topic' };
 
 /**
  * Topics on a board: pinned canon first in fiction order, then community

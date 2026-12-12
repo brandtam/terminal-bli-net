@@ -10,6 +10,13 @@ import { launchStickies } from '$lib/apps/stickies/stickies-launch';
 import { launchChatrbot } from '$lib/apps/chatrbot/chatrbot-launch';
 import { dialerBus } from '$lib/apps/dialer/bus';
 
+// Windows open only after the browser mounts the desktop. Keep their imports
+// out of the SSR manifest so Kit does not preload every window's stylesheet.
+const serverRender = import.meta.env.SSR && import.meta.env.PROD;
+function unavailableOnServer(): never {
+	throw new Error('App windows require a mounted desktop');
+}
+
 /**
  * One manifest per app — the single source of truth for app identity. The
  * catalog (app-catalog.ts) synthesizes APP_LIBRARY, APPS, WINDOW_APP_MAP,
@@ -49,21 +56,27 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'Terminal HD',
 				size: () => ({ w: 480, h: 420 }),
-				component: () => import('$lib/apps/finder/FinderWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/finder/FinderWindow.svelte')
 			},
 			{
 				match: { kind: 'prefix', prefix: 'finder:', arg: 'folder' },
 				role: 'app',
 				title: ({ args, fs }) => fs.peekNode(args.folder)?.name ?? 'Finder',
 				size: () => ({ w: 480, h: 420 }),
-				component: () => import('$lib/apps/finder/FinderWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/finder/FinderWindow.svelte')
 			},
 			{
 				match: { kind: 'exact', id: 'trash', args: { folder: TRASH_ID } },
 				role: 'chrome',
 				title: () => 'Trash',
 				size: () => ({ w: 380, h: 320 }),
-				component: () => import('$lib/apps/finder/FinderWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/finder/FinderWindow.svelte')
 			}
 		],
 		aboutSpec: {
@@ -203,7 +216,9 @@ export const MANIFESTS = [
 				role: 'about',
 				title: () => 'About This Terminal',
 				size: () => ({ w: 380, h: 380 }),
-				component: () => import('$lib/apps/finder/AboutTerminal.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/finder/AboutTerminal.svelte')
 			},
 			{
 				// Per-app About box. The id names which app (about:vcr → vcr); the
@@ -216,21 +231,27 @@ export const MANIFESTS = [
 				role: 'about',
 				title: ({ args }) => `About ${manifestName(args.appId)}`,
 				size: () => ({ w: 420, h: 460 }),
-				component: () => import('$lib/apps/finder/AboutAppWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/finder/AboutAppWindow.svelte')
 			},
 			{
 				match: { kind: 'exact', id: 'terminal-prefs' },
 				role: 'prefs',
 				title: () => 'System Preferences',
 				size: () => ({ w: 380, h: 360 }),
-				component: () => import('$lib/components/TerminalPrefs.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/components/TerminalPrefs.svelte')
 			},
 			{
 				match: { kind: 'exact', id: 'system-maintenance' },
 				role: 'chrome',
 				title: () => 'System Maintenance',
 				size: () => ({ w: 520, h: 460, minW: 460, minH: 390 }),
-				component: () => import('$lib/components/SystemMaintenance.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/components/SystemMaintenance.svelte')
 			}
 		],
 		// A non-empty aboutSpec.title is what puts an app in APPS (the hasRegistryEntry
@@ -277,7 +298,9 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'Welcome.app',
 				size: () => ({ w: 460, h: 540 }),
-				component: () => import('$lib/apps/welcome/WelcomeWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/welcome/WelcomeWindow.svelte')
 			}
 		],
 		aboutSpec: {
@@ -329,7 +352,9 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'My Shelf',
 				size: () => ({ w: 420, h: 520 }),
-				component: () => import('$lib/apps/software-shop/SoftwareShopWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/software-shop/SoftwareShopWindow.svelte')
 			}
 		],
 		aboutSpec: {
@@ -387,7 +412,9 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'Computer Store',
 				size: () => ({ w: 740, h: 620 }),
-				component: () => import('$lib/apps/computer-store/ComputerStoreWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/computer-store/ComputerStoreWindow.svelte')
 			}
 		],
 		aboutSpec: {
@@ -467,7 +494,9 @@ export const MANIFESTS = [
 				role: 'app',
 				title: ({ args, fs }) => fs.peekNode(args.fileId)?.name ?? 'Untitled.txt',
 				size: () => ({ w: 420, h: 400 }),
-				component: () => import('$lib/apps/textedit/TextEditWindow.svelte'),
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/textedit/TextEditWindow.svelte'),
 				opens: { fileTypes: ['text'] }
 			}
 		],
@@ -565,7 +594,9 @@ export const MANIFESTS = [
 				chromeless: true,
 				title: () => 'Stickies',
 				size: () => ({ w: 240, h: 220 }),
-				component: () => import('$lib/apps/stickies/StickiesNote.svelte'),
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/stickies/StickiesNote.svelte'),
 				opens: { fileTypes: ['sticky'] }
 			}
 		],
@@ -671,14 +702,18 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'TV Guide.app',
 				size: () => ({ w: 660, h: 700 }),
-				component: () => import('$lib/components/TVGuide.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/components/TVGuide.svelte')
 			},
 			{
 				match: { kind: 'exact', id: 'tvguide-prefs' },
 				role: 'prefs',
 				title: () => 'TV Guide Preferences',
 				size: () => ({ w: 360, h: 360 }),
-				component: () => import('$lib/components/TVGuidePrefs.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/components/TVGuidePrefs.svelte')
 			}
 		],
 		aboutSpec: {
@@ -808,14 +843,18 @@ export const MANIFESTS = [
 						.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
 						.join(' ') || 'Chat',
 				size: () => ({ w: 440, h: 560 }),
-				component: () => import('$lib/components/ChatWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/components/ChatWindow.svelte')
 			},
 			{
 				match: { kind: 'exact', id: 'chatrbot-prefs' },
 				role: 'prefs',
 				title: () => 'chatrbot Preferences',
 				size: () => ({ w: 360, h: 280 }),
-				component: () => import('$lib/components/ChatrbotPrefs.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/components/ChatrbotPrefs.svelte')
 			}
 		],
 		launch: { kind: 'custom', handler: launchChatrbot },
@@ -943,7 +982,9 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'Camera.app',
 				size: () => ({ w: 360, h: 480 }),
-				component: () => import('$lib/apps/recorder/RecorderWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/recorder/RecorderWindow.svelte')
 			}
 		],
 		aboutSpec: {
@@ -1016,14 +1057,18 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'Player',
 				size: () => ({ w: 480, h: 380, minW: 320, minH: 240 }),
-				component: () => import('$lib/apps/player/MediaPlayerWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/player/MediaPlayerWindow.svelte')
 			},
 			{
 				match: { kind: 'prefix', prefix: 'player:', arg: 'fileId' },
 				role: 'app',
 				title: ({ args, fs }) => fs.peekNode(args.fileId)?.name ?? 'Player',
 				size: () => ({ w: 480, h: 380, minW: 320, minH: 240 }),
-				component: () => import('$lib/apps/player/MediaPlayerWindow.svelte'),
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/player/MediaPlayerWindow.svelte'),
 				opens: { contentTypes: ['video/webm', 'video/mp4'], fileTypes: ['recording'] }
 			}
 		],
@@ -1082,7 +1127,9 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'Stats.app',
 				size: () => ({ w: 360, h: 360 }),
-				component: () => import('$lib/apps/stats/StatsWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/stats/StatsWindow.svelte')
 			}
 		],
 		aboutSpec: {
@@ -1155,7 +1202,9 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'System Error',
 				size: () => ({ w: 420, h: 260 }),
-				component: () => import('$lib/apps/finder/ErrorDialog.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/finder/ErrorDialog.svelte')
 			}
 		],
 		menus: () => [],
@@ -1479,14 +1528,18 @@ export const MANIFESTS = [
 				role: 'app',
 				title: () => 'The Dialer',
 				size: () => ({ w: 720, h: 540 }),
-				component: () => import('$lib/apps/dialer/DialerWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/dialer/DialerWindow.svelte')
 			},
 			{
 				match: { kind: 'exact', id: 'dialer-prefs' },
 				role: 'prefs',
 				title: () => 'Dialer Preferences',
 				size: () => ({ w: 360, h: 380 }),
-				component: () => import('$lib/apps/dialer/DialerPrefs.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/apps/dialer/DialerPrefs.svelte')
 			}
 		],
 		// The menu bar reaches the window through the dialerBus module store —
@@ -1583,17 +1636,21 @@ export const MANIFESTS = [
 					vcrPrefs.device === 'generic'
 						? { w: 560, h: 523, minW: 480, minH: 470 }
 						: { w: 900, h: 560, minW: 620, minH: 420 },
-				component: () =>
-					vcrPrefs.device === 'ag500r'
-						? import('$lib/apps/vcr/VCRWindowAG500R.svelte')
-						: import('$lib/apps/vcr/VCRWindow.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () =>
+							vcrPrefs.device === 'ag500r'
+								? import('$lib/apps/vcr/VCRWindowAG500R.svelte')
+								: import('$lib/apps/vcr/VCRWindow.svelte')
 			},
 			{
 				match: { kind: 'exact', id: 'vcr-prefs' },
 				role: 'prefs',
 				title: () => 'VCR Preferences',
 				size: () => ({ w: 360, h: 300 }),
-				component: () => import('$lib/components/VCRPrefs.svelte')
+				component: serverRender
+					? unavailableOnServer
+					: () => import('$lib/components/VCRPrefs.svelte')
 			}
 		],
 		aboutSpec: {

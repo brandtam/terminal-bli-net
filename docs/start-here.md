@@ -11,7 +11,7 @@ pnpm start-here
 
 ## First Five Minutes
 
-Use Node 22.22.1 and pnpm 11.1.3. Only Rust changes require the [Rust build tools](../README.md#run-it-yourself). See [ADR 0009](adr/0009-hybrid-rust.md) for browser parity checks.
+Use the latest Node 26 LTS patch and the pnpm 12 release declared in `package.json`. Only Rust changes require the [Rust build tools](../README.md#run-it-yourself). See [ADR 0009](adr/0009-hybrid-rust.md) for browser parity checks.
 
 ```bash
 pnpm install --frozen-lockfile

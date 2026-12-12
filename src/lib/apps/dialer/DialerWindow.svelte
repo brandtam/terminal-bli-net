@@ -934,9 +934,9 @@
 			<div class="dial-left">
 				<div class="brand-plate">CROSSTALK SYSTEMS · MODEL 2400</div>
 				<div class="number-display" aria-label="Number to dial">
-					{number ? (number.length > 3 ? formatNumber(number) : number) : ''}<span class="cursor"
-						>█</span
-					>
+					{number ? (number.length > 3 ? formatNumber(number) : number) : ''}<span class="cursor">
+						█
+					</span>
 				</div>
 				<div class="keypad">
 					{#each KEYPAD as [digit, letters] (digit)}
@@ -1039,9 +1039,9 @@
 				</div>
 			</div>
 			<div class="pane-actions">
-				<button class="tool-btn" disabled={sweepRunning} onclick={() => (view = 'dial')}
-					>BACK</button
-				>
+				<button class="tool-btn" disabled={sweepRunning} onclick={() => (view = 'dial')}>
+					BACK
+				</button>
 			</div>
 		</div>
 	{:else}
@@ -1051,10 +1051,13 @@
 					{#each term.lines as runs, i (i)}
 						<!-- Spans stay glued together: stray whitespace would shift columns. -->
 						<div class="line">
-							{#each runs as run, j (j)}<span class={run.fg ? `fg-${run.fg.replace('*', 'b')}` : ''}
-									>{run.text}</span
-								>{/each}{#if i === term.lines.length - 1}{inputEcho}<span class="cursor">█</span
-								>{/if}
+							{#each runs as run, j (j)}<span
+									class={run.fg ? `fg-${run.fg.replace('*', 'b')}` : ''}
+								>
+									{run.text}
+								</span>{/each}{#if i === term.lines.length - 1}{inputEcho}<span class="cursor">
+									█
+								</span>{/if}
 						</div>
 					{/each}
 				</div>

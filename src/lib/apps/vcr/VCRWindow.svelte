@@ -125,9 +125,9 @@
 									{/each}
 								</div>
 								{#if hasTape}
-									<button class="osd-resume" onclick={pressPlayPause}
-										>▶ Resume: {currentEpisode?.title}</button
-									>
+									<button class="osd-resume" onclick={pressPlayPause}>
+										▶ Resume: {currentEpisode?.title}
+									</button>
 								{/if}
 							{:else if selectedShow}
 								<button class="osd-back" onclick={backToShows}>◂ {selectedShow.name}</button>

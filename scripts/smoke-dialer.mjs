@@ -50,7 +50,7 @@ export async function smoke(origin) {
 		const url = base + '/boards/foundry/socket';
 		const issued = await fetch(url, {
 			method: 'POST',
-			headers: { Authorization: 'Bearer ' + token }
+			headers: { Authorization: 'Bearer ' + token, Origin: new URL(url).origin }
 		});
 		assert.equal(issued.status, 200);
 		const { ticket } = await issued.json();

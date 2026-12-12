@@ -7,7 +7,7 @@
  * widget, resolves with its token, and tears it down — no long-lived widget
  * state to manage. The matching server gate lives in `lib/server/turnstile.ts`.
  *
- * The site key is passed in (read once from `$env/dynamic/public` at the app
+ * The site key is passed in (read once from `$app/env/public` at the app
  * edge in `routes/+page.svelte` and threaded through the app context), so this
  * module stays a pure, env-free leaf — easy to test, with no virtual-module
  * import in the unit graph.

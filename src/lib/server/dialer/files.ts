@@ -44,11 +44,7 @@ export interface FileSummary {
 }
 
 export type UploadFailure =
-	| 'invalid-name'
-	| 'invalid-kind'
-	| 'invalid-body'
-	| 'duplicate-name'
-	| 'daily-limit';
+	'invalid-name' | 'invalid-kind' | 'invalid-body' | 'duplicate-name' | 'daily-limit';
 export type UploadResult = { ok: true; id: string } | { ok: false; reason: UploadFailure };
 
 export type DownloadFailure = 'no-file' | 'ratio';
@@ -310,8 +306,7 @@ const CGA_PALETTE = new Set([
 ]);
 
 export type PngVerdict =
-	| { ok: true; width: number; height: number }
-	| { ok: false; reason: string };
+	{ ok: true; width: number; height: number } | { ok: false; reason: string };
 
 /**
  * Verify a client-dithered PNG without decoding pixel data: the upload must

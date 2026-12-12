@@ -83,9 +83,7 @@ function drawToRgba(bitmap: ImageBitmap, width: number, height: number): Uint8Cl
 			? new OffscreenCanvas(width, height)
 			: Object.assign(document.createElement('canvas'), { width, height });
 	const ctx = canvas.getContext('2d') as
-		| OffscreenCanvasRenderingContext2D
-		| CanvasRenderingContext2D
-		| null;
+		OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null;
 	if (!ctx) throw new Error('no 2d canvas context');
 	ctx.drawImage(bitmap, 0, 0, width, height);
 	return ctx.getImageData(0, 0, width, height).data;

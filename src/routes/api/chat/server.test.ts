@@ -645,7 +645,7 @@ describe('POST /api/chat', () => {
 	});
 
 	it('forwards the body tokens to the gate and omits the header on a returning session', async () => {
-		const event = makeEvent(makeBody('Asia/Kathmandu'));
+		const event = { ...makeEvent(makeBody('Asia/Kathmandu')) };
 		event.request = new Request('http://localhost/api/chat', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },

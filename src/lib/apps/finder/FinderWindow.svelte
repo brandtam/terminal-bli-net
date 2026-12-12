@@ -390,22 +390,22 @@
 			}}
 		>
 			{#if inTrash}
-				<button type="button" class="context-menu-item" onclick={handleContextDelete}
-					>Delete Permanently</button
-				>
+				<button type="button" class="context-menu-item" onclick={handleContextDelete}>
+					Delete Permanently
+				</button>
 			{:else}
 				<button type="button" class="context-menu-item" onclick={handleContextOpen}>Open</button>
 				{#if contextMenuNode.kind === 'file'}
 					<div class="context-menu-sep"></div>
-					<button type="button" class="context-menu-item" onclick={handleContextMakeAlias}
-						>Make Alias</button
-					>
+					<button type="button" class="context-menu-item" onclick={handleContextMakeAlias}>
+						Make Alias
+					</button>
 				{/if}
 				{#if canTrash(contextMenuNode)}
 					<div class="context-menu-sep"></div>
-					<button type="button" class="context-menu-item" onclick={handleContextTrash}
-						>Move to Trash</button
-					>
+					<button type="button" class="context-menu-item" onclick={handleContextTrash}>
+						Move to Trash
+					</button>
 				{/if}
 			{/if}
 		</div>

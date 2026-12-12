@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { dev, version } from '$app/environment';
+	import { dev, version } from '$app/env';
 	import { onMount, onDestroy } from 'svelte';
 	import { saveWindows } from '$lib/persistence';
 	import { OsApiClass } from '$lib/os/os-api.svelte';
@@ -624,8 +624,10 @@
 												onclick={() => {
 													os.dismissAlert();
 													b.action?.();
-												}}>{b.label}</button
+												}}
 											>
+												{b.label}
+											</button>
 										{/each}
 									</div>
 								{/if}

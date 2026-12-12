@@ -182,6 +182,7 @@ export default [
 	{
 		ignores: [
 			'target/',
+			'.wrangler/',
 			'src/lib/generated/',
 			'.svelte-kit/',
 			'build/',

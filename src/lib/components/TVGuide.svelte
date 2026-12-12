@@ -321,8 +321,10 @@
 										e.stopPropagation();
 										if (activeChatGroupSlug) os.focusWindow(`chat:${activeChatGroupSlug}`);
 									}}
-									title="Bring chat window to front">● open</button
+									title="Bring chat window to front"
 								>
+									● open
+								</button>
 							{/if}
 						</div>
 

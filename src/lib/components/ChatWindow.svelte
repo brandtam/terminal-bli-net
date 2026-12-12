@@ -437,9 +437,9 @@
 			}}
 		>
 			<input bind:value={input} placeholder={inputPlaceholder} disabled={busy || offAir} />
-			<button type="submit" disabled={busy || offAir}
-				>{offAir ? 'OFF AIR' : busy ? '...' : 'SEND'}</button
-			>
+			<button type="submit" disabled={busy || offAir}>
+				{offAir ? 'OFF AIR' : busy ? '...' : 'SEND'}
+			</button>
 		</form>
 	</div>
 {:else}

@@ -1,6 +1,6 @@
 // An isolated workerd probe. Neither this Rust candidate nor its bridge is
 // registered with the deployed Worker. Time batches from outside the isolate.
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -80,15 +80,17 @@ export default {fetch(request){
  return new Response(String(sum));
 }};
 `;
-const mf = new Miniflare({
-	modulesRoot: root,
-	modules: [
-		{ type: 'ESModule', path: root + '/index.js', contents: source },
-		...modules,
-		{ type: 'CompiledWasm', path: root + '/slot.wasm' }
-	],
-	compatibilityDate: '2026-05-24'
-});
+const mf = new Miniflare(
+	convertV4MiniflareOptions({
+		modulesRoot: root,
+		modules: [
+			{ type: 'ESModule', path: root + '/index.js', contents: source },
+			...modules,
+			{ type: 'CompiledWasm', path: root + '/slot.wasm' }
+		],
+		compatibilityDate: '2026-05-24'
+	})
+);
 try {
 	console.log('Standalone slot wasm bytes', readFileSync(root + '/slot.wasm').length);
 	for (const mode of ['js', 'wasm', 'intl', 'ledger']) {

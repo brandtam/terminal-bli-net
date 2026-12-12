@@ -19,6 +19,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
+          check-latest: true
       - run: |
           test "$(uname -m)" = arm64
           rustup show active-toolchain
@@ -26,7 +27,6 @@ jobs:
           node scripts/build-wasm.js --rebuild
 
   verify:
-    # Playwright 1.60 provides Chromium headless shell dependencies for 24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -37,7 +37,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
-      - run: npm install --global pnpm@11.1.3
+          check-latest: true
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - run: pnpm install --frozen-lockfile
       - name: Verify production assets before installing Rust tools
         run: |

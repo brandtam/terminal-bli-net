@@ -537,9 +537,9 @@
 										{/each}
 									</div>
 								{:else if selectedShow}
-									<button class="osd-back" disabled={!powered} onclick={backToShows}
-										>◂ {selectedShow.name}</button
-									>
+									<button class="osd-back" disabled={!powered} onclick={backToShows}>
+										◂ {selectedShow.name}
+									</button>
 									<div class="osd-list">
 										{#each selectedShow.episodes as ep (ep.id)}
 											<button
@@ -660,14 +660,14 @@
 					<!-- RESET / MEMORY (cosmetic) -->
 					<div class="panel-row inset-shallow" style="margin-top:4px">
 						<div>
-							<button class="bli-key style-cassette tint-beige key-small" aria-label="Reset"
-								><span></span></button
-							>
+							<button class="bli-key style-cassette tint-beige key-small" aria-label="Reset">
+								<span></span>
+							</button>
 						</div>
 						<div>
-							<button class="bli-key style-cassette tint-beige key-small" aria-label="Memory"
-								><span></span></button
-							>
+							<button class="bli-key style-cassette tint-beige key-small" aria-label="Memory">
+								<span></span>
+							</button>
 						</div>
 					</div>
 					<div class="label dim" style="text-align:right;margin-right:4px;margin-top:4px">
@@ -834,9 +834,9 @@
 						<div class="volume-well">
 							<div class="vol-label">Volume</div>
 							<div class="vol-ticks">
-								<span>0</span><i>·</i><span>2</span><i>·</i><span>4</span><i>·</i><span>6</span><i
-									>·</i
-								><span>8</span><i>·</i><span>10</span>
+								<span>0</span><i>·</i><span>2</span><i>·</i><span>4</span><i>·</i><span>6</span><i>
+									·
+								</i><span>8</span><i>·</i><span>10</span>
 							</div>
 							<div class="vol-recess">
 								<div
@@ -892,9 +892,9 @@
 							<span class="tape-tag">2</span>
 							<span class="tape-label">
 								<span class="tape-title">
-									<span class="tt-line"
-										>{(currentEpisode ?? ejectedEpisode)?.title ?? 'No tape loaded'}</span
-									>
+									<span class="tt-line">
+										{(currentEpisode ?? ejectedEpisode)?.title ?? 'No tape loaded'}
+									</span>
 								</span>
 								<span class="tape-stripe"></span>
 							</span>

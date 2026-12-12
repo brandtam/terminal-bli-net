@@ -188,8 +188,9 @@
 			class="apple menu-item"
 			class:open={openMenu === '__os'}
 			onclick={() => (openMenu = openMenu === '__os' ? null : '__os')}
-			><img src="/favicon-16x16.png" alt="" class="os-icon" /></button
 		>
+			<img src="/favicon-16x16.png" alt="" class="os-icon" />
+		</button>
 		{#if openMenu === '__os'}
 			<div class="dropdown">
 				{#each osMenuItems as it, i (it.type === 'separator' ? `separator-${i}` : it.label)}
@@ -201,9 +202,9 @@
 							class:disabled={'disabled' in it && it.disabled}
 							onclick={() => handleMenuItemClick(it)}
 						>
-							<span
-								>{it.type === 'check' ? `${it.checked ? '✓ ' : '  '}${it.label}` : it.label}</span
-							>
+							<span>
+								{it.type === 'check' ? `${it.checked ? '✓ ' : '  '}${it.label}` : it.label}
+							</span>
 							{#if 'shortcut' in it && it.shortcut}<span class="shortcut">{it.shortcut}</span>{/if}
 						</button>
 					{/if}
@@ -222,8 +223,9 @@
 				class="menu-item"
 				class:open={openMenu === menu.label}
 				onclick={() => (openMenu = openMenu === menu.label ? null : menu.label)}
-				>{menu.label}</button
 			>
+				{menu.label}
+			</button>
 			{#if openMenu === menu.label}
 				<div class="dropdown">
 					{#each menu.items as it, i (it.type === 'separator' ? `separator-${i}` : it.label)}
@@ -241,8 +243,9 @@
 									{/if}
 									{it.label}
 								</span>
-								{#if 'shortcut' in it && it.shortcut}<span class="shortcut">{it.shortcut}</span
-									>{/if}
+								{#if 'shortcut' in it && it.shortcut}<span class="shortcut">
+										{it.shortcut}
+									</span>{/if}
 							</button>
 						{/if}
 					{/each}
