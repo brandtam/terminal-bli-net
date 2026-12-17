@@ -1,13 +1,10 @@
+# release-kit v2.1 — canonical source: brandtam/skills (skills/setup-release-kit). Copied verbatim.
 name: Changeset
 
-# Verifies every PR carries a changeset describing its user-facing result.
-# Bypass for test-only / refactor / docs PRs: apply the `skip-changeset` label.
+# Every PR that changes what people see carries a changeset. Tests, tooling, docs and release
+# PRs skip it with the `skip-changeset` label. See docs/changesets.md.
 #
-# This job ALWAYS runs (even when skipped via label it exits 0), so it is safe to
-# mark as a required status check in branch protection without blocking label-skipped PRs.
-#
-# The validator (scripts/changesets.mjs) has zero dependencies, so no package-manager
-# install step is needed — this gate is identical in every repo regardless of pnpm/npm/bun.
+# The job always runs and passes when skipped by label, so it can be a required check.
 
 on:
   pull_request:
@@ -15,14 +12,10 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read # read the PR's live labels (see "Check for skip-changeset label")
+  pull-requests: read # read the PR's live labels
 
-# Do NOT cancel in-progress runs: this job is a required status check, and
-# `opened` + `labeled` (e.g. applying `skip-changeset`) can fire near-simultaneously.
-# Cancelling the earlier run leaves a `cancelled` conclusion on the required context,
-# which blocks the merge even after a later run succeeds. Each run reads the PR's live
-# labels (not the triggering event's frozen payload), so whichever run lands last
-# reaches the same verdict — no run can leave a stale red behind a later skip.
+# Don't cancel runs in progress: `opened` and `labeled` can fire together, and a cancelled
+# required check blocks the merge. Every run reads the live labels, so the last one agrees.
 concurrency:
   group: changeset-${{ github.ref }}
   cancel-in-progress: false
@@ -31,44 +24,45 @@ jobs:
   changeset:
     name: changeset present
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      # Read the PR's CURRENT labels via the API, not github.event.pull_request.labels.
-      # The event payload is a frozen snapshot: a PR opened with `--label skip-changeset`
-      # fires `opened` a beat before the label attaches, so that run sees no label and
-      # fails — and re-running it replays the same stale payload. Querying live labels
-      # makes every run (and every re-run) agree on the current state.
-      - name: Check for skip-changeset label
+      # The event's labels are a snapshot that can miss a label added just after opening, so ask
+      # the API for the current ones.
+      - name: Check for the skip-changeset label
         id: skip
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          if gh pr view "${{ github.event.pull_request.number }}" \
-            --repo "${{ github.repository }}" --json labels \
-            --jq '.labels[].name' | grep -qx 'skip-changeset'; then
+          set -euo pipefail
+          labels="$(gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json labels --jq '.labels[].name')"
+          if grep -qx 'skip-changeset' <<< "$labels"; then
             echo "skipped=true" >> "$GITHUB_OUTPUT"
           else
             echo "skipped=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         if: steps.skip.outputs.skipped != 'true'
         with:
-          # Full history + the base branch so `git diff origin/<base>...HEAD` resolves.
+          # Full history, so `git diff origin/<base>...HEAD` resolves.
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      # The kit has no dependencies and Node runs its TypeScript directly, so there is nothing to
+      # install, whatever the repo's package manager.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         if: steps.skip.outputs.skipped != 'true'
         with:
-          node-version-file: .node-version
-          check-latest: true
+          node-version: 24
 
       - name: Require a changeset
         if: steps.skip.outputs.skipped != 'true'
         env:
-          BASE: ${{ github.base_ref }}
-        run: node scripts/changesets.mjs validate --branch-only --require-pending --since "origin/$BASE"
+          BASE_REF: ${{ github.base_ref }}
+        run: node scripts/changesets.ts validate --branch-only --require-pending --since "origin/$BASE_REF"
 
       - name: Report skip
         if: steps.skip.outputs.skipped == 'true'
-        run: echo "skip-changeset label present — changeset not required for this PR."
+        run: echo "The skip-changeset label is present, so this PR needs no changeset."

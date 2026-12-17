@@ -23,8 +23,15 @@ CONTEXT.md
 /src/lib/generated
 
 # Shared release-kit assets are copied verbatim.
-scripts/changesets.mjs
-scripts/lib/changesets.mjs
-scripts/release.mjs
-scripts/release-tag.mjs
+scripts/changesets.ts
+scripts/release.ts
+scripts/release-tag.ts
+scripts/release-notes.ts
+scripts/deploy.ts
+scripts/lib/changesets.ts
+scripts/lib/config.ts
+scripts/lib/deploy.ts
+scripts/lib/git.ts
+scripts/lib/release.ts
 .changeset/README.md
+.github/workflows/changeset.yml

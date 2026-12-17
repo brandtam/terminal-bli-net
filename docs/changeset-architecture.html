@@ -79,7 +79,7 @@
 				<li id="pr-workflow">
 					<span class="label">01 / Feature PR</span>
 					<h3>Write one note</h3>
-					<p>Run <code>pnpm changeset:add</code> on the feature branch. Describe what users will notice in <code>.changeset/*.md</code>.</p>
+					<p>Run <code>pnpm changeset:add</code> on the feature branch. Write one line per change that people will notice in <code>.changeset/*.md</code>, starting with Added, Fixed, Improved, Changed or Removed.</p>
 					<p>Run <code>pnpm changeset:check-pr</code> and commit the note. After merge, check the staging deployment.</p>
 					<a href="changesets.md#changeset-format">See a sample note</a>
 				</li>
@@ -93,7 +93,7 @@
 				<li id="github">
 					<span class="label">03 / Production</span>
 					<h3>Push the version tag</h3>
-					<p>Preview with <code>pnpm release:tag</code>. Match the tag and commit to the exact release merge you tested on staging.</p>
+					<p>Preview with <code>pnpm release:tag</code>. It finds the release merge on main. Match it to the exact commit you tested on staging.</p>
 					<p><strong>Only when ready to deploy</strong>, run <code>pnpm release:tag --yes</code>. It pushes <code>vX.Y.Z</code>. Never move a published tag.</p>
 					<a href="https://github.com/brandtam/terminal-bli-net/actions/workflows/deploy.yml">Watch Deploy Terminal</a>
 				</li>
@@ -103,7 +103,7 @@
 			<h2 id="deploy-title">Inside Deploy Terminal</h2>
 			<p>The <a href="../.github/workflows/deploy.yml">workflow</a> selects staging for the main branch and production for a version tag. Each target has its own Workers, storage and GitHub environment.</p>
 			<ol class="steps">
-				<li><strong>Verify and build.</strong> Check the code, WebAssembly and release identity before using deployment credentials.</li>
+				<li><strong>Verify and build.</strong> Check the code and WebAssembly. For a tag, <code>release-notes.ts verify</code> checks the release identity and rejects a stale tag before using deployment credentials.</li>
 				<li><strong>Deploy the companion.</strong> The reminder agent and spend ledger must be available to the web Worker.</li>
 				<li><strong>Apply pending D1 migrations.</strong> Keep the schema compatible with the previous web Worker during the switch.</li>
 				<li><strong>Deploy the web Worker.</strong> Compare the live build ID with the build output and check the catalog for channels and bots.</li>
@@ -119,7 +119,7 @@
 			</details>
 			<details>
 				<summary>The release preview or tag points to the wrong commit</summary>
-				<p>Stop before pushing. Compare local main, remote main and the verified staging commit. If new changesets landed, prepare another release PR.</p>
+				<p>Stop before pushing. Compare local main, remote main and the verified staging commit. Notes merged after the release stay pending for the next one.</p>
 			</details>
 			<details>
 				<summary>The workflow failed after deployment began</summary>
@@ -129,9 +129,11 @@
 	</main>
 	<footer id="implementation">
 		<nav aria-label="Implementation references">
-			<a href="../scripts/lib/changesets.mjs">Note parser</a>
-			<a href="../scripts/release.mjs">Release PR script</a>
-			<a href="../scripts/release-tag.mjs">Tag script</a>
+			<a href="../release.config.ts">Release settings</a>
+			<a href="../scripts/lib/changesets.ts">Note parser</a>
+			<a href="../scripts/release.ts">Release PR script</a>
+			<a href="../scripts/release-tag.ts">Tag script</a>
+			<a href="../scripts/release-notes.ts">Tag check and release notes</a>
 			<a href="../scripts/deploy-ci.js">Cloudflare deployment</a>
 		</nav>
 	</footer>

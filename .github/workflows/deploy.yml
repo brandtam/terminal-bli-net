@@ -22,23 +22,22 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          # Check out the commit directly so checkout keeps the annotated tag object.
+          ref: ${{ github.ref_type == 'tag' && github.sha || '' }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
           check-latest: true
+      # A tag deploys production only if it is an annotated vX.Y.Z on a release commit whose
+      # CHANGELOG.md section matches its released changesets, and is still the newest release on
+      # main (release-kit v2, see docs/changesets.md).
       - name: Check release identity before accessing credentials
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            test "$(git cat-file -t "$GITHUB_REF")" = tag
-            git merge-base --is-ancestor HEAD origin/main
-            version=$(node -p 'require("./package.json").version')
-            test "v$version" = "$GITHUB_REF_NAME"
-            test -d ".changeset/released/$version"
-            grep -Fq "## $version - " CHANGELOG.md
+            node scripts/release-notes.ts verify "$GITHUB_REF_NAME"
           else
             test "$GITHUB_REF" = refs/heads/main
             test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
@@ -74,23 +73,39 @@ jobs:
           done
           exit 1
 
+  # The only job that publishes the GitHub Release, after production deploys.
   publish:
-    if: github.ref_type == 'tag'
+    name: publish GitHub Release
     needs: deploy
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Publish the tagged changelog entry once
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+          check-latest: true
+      # The notes are the tagged CHANGELOG.md section, word for word. There is no fallback to
+      # notes generated from commits: without a section, this fails.
+      - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          awk -v version="${tag#v}" '/^## / { active = ($2 == version); next } active' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
-          gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          node scripts/release-notes.ts notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          if draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$draft" == true ]]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+            else
+              echo "Release $GITHUB_REF_NAME is already published, so skipping."
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

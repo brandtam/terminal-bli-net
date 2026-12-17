@@ -46,7 +46,7 @@ Run `pnpm start-here` for a terminal-friendly guide. Terminal uses SvelteKit for
 
 ## Release
 
-A merge to `main` deploys to staging. A release PR collects pending changesets and bumps the version. After that merge passes staging, pushing the annotated release tag starts production. GitHub Actions deploys the companion Worker, applies pending D1 migrations, deploys the web Worker and checks the build and catalog. Production success publishes the GitHub Release.
+A merge to `main` deploys to staging. Each PR that changes what people see carries a changeset, a short patch note that the release copies into the [changelog](CHANGELOG.md) word for word. A release PR collects pending changesets and bumps the version. After that merge passes staging, pushing the annotated release tag starts production. GitHub Actions deploys the companion Worker, applies pending D1 migrations, deploys the web Worker and checks the build and catalog. Production success publishes the GitHub Release.
 
 See [Changesets and releases](docs/changesets.md) for the commands, one-time setup and recovery. The [release map](docs/changeset-architecture.html) is a standalone HTML file you can open locally.
 
