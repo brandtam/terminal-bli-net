@@ -341,7 +341,7 @@ function jsonStringAt(
       }
       const at = parents.slice(1)
       if (
-        key === path.at(-1) &&
+        key === path[path.length - 1] &&
         at.length === path.length - 1 &&
         at.every((part, n) => part === path[n])
       ) {
