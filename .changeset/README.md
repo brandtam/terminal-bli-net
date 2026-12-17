@@ -1,61 +1,64 @@
-<!-- release-kit v1 — canonical source: brandtam/skills (skills/setup-release-kit) -->
+<!-- release-kit v2 — canonical source: brandtam/skills (skills/setup-release-kit). Copied verbatim. -->
 
 # Changesets
 
-Every PR that changes shipped behavior carries **one** changeset file in this directory.
-A changeset is a small markdown note describing the user-facing result of the change. At
-release time the notes are consumed into `CHANGELOG.md`, the package version is bumped, and
-the consumed files are archived under `released/<version>/`.
+Every PR that changes what people see or do carries **one** changeset file in this folder. A
+changeset is a small markdown note about the result of the change. At release time the notes are
+copied into `CHANGELOG.md`, the version in `package.json` goes up, and the used notes move to
+`released/<version>/`.
 
 ## Add one
 
 ```sh
-npm run changeset:add      # interactive prompt (pnpm/yarn/bun work the same)
+npm run changeset:add      # asks for each field (pnpm and bun work the same)
 ```
 
-Or write the file by hand — `kebab-case-name.md` with frontmatter:
+Or write the file by hand, `kebab-case-name.md`:
 
 ```markdown
 ---
-type: minor # major | minor | patch
-category: Added # Added | Changed | Deprecated | Removed | Fixed | Security | Migration Notes | Known Issues | Upgrade Notes
-area: platform # optional grouping token (kebab-case, optional `:` namespace)
-issue: #123 # optional
+type: patch # major | minor | patch
+area: settings # one of the areas in release.config.ts
+headline: true # optional: lift these lines into "Headline Changes"
 ---
 
-Add saved dashboard filters so users can return to common report views.
-
-- Optional follow-up bullets for operators / migration steps.
+- Fixed an issue that resulted in a saved filter disappearing after a reload
+- Fixed multiple issues with exports, including:
+  - Dates in the wrong time zone
+  - Empty rows at the end
 ```
 
-The changeset **is** the changelog entry — `CHANGELOG.md` (and any GitHub Release built from
-it) copies it verbatim. The first line is the **summary** (short, concrete, user-facing); any
-follow-up bullets also appear, so include only ones worth publishing. Keep the whole thing
-concise and jargon-free, and put implementation detail in the PR, not here.
+The changeset **is** the changelog entry. `CHANGELOG.md` and the GitHub Release copy its lines word
+for word, written as patch notes:
+
+- **One line per change**, each starting with **Added**, **Fixed**, **Improved**, **Changed** or
+  **Removed**. Fixes read "Fixed an issue that resulted in …" or "Fixed multiple issues with …".
+- Say what people see, in one sentence, with no full stop, 200 characters at most. No code talk.
+- Indent `  - ` sub-points under a line that lists ("…, including:").
+- **area** is the heading the lines print under. A release prints "Headline Changes" first, then
+  each area in the order `release.config.ts` lists them.
 
 ## Type selection
 
-- **major** — breaking a public contract, removing a released workflow, a required data migration.
-- **minor** — a new capability or workflow, a backwards-compatible contract addition, a deprecation.
-- **patch** — a bug fix, a security fix that preserves contracts, a copy/visual fix.
+- **major**: removes or breaks something people rely on.
+- **minor**: a new capability or workflow.
+- **patch**: a bug fix, or a copy or visual fix.
 
-## When to skip
+## No changeset needed
 
-Test-only changes, internal refactors with no shipped behavior change, internal-doc typo
-fixes, and lockfile churn don't need a changeset. For those PRs, apply the
-`skip-changeset` label so CI's changeset gate passes.
+Test-only changes, refactors with no visible change, docs, CI and tooling don't need one. Give those
+PRs the `skip-changeset` label so the Changeset check passes.
 
 ## Commands
 
-| Command                | What it does                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------------- |
-| `changeset:add`        | Interactive prompt to create a changeset.                                                   |
-| `changeset:status`     | Preview the next version + changelog from pending changesets.                               |
-| `changeset:check`      | Validate every pending changeset's format.                                                  |
-| `changeset:check-pr`   | Validate **this branch's** changeset and require one exists (the CI gate).                  |
-| `changeset:version`    | Consume pending changesets → bump version + changelog (used internally by `release`).       |
-| `release`              | Open the release PR: bump + changelog from all pending changesets (dry-run unless `--yes`). |
-| `release:tag`          | After the release PR merges, push the annotated tag `vX.Y.Z` (dry-run unless `--yes`).      |
+| Command                      | What it does                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------ |
+| `npm run changeset:add`      | Asks for the type, area and lines, and writes a changeset.                                 |
+| `npm run changeset:status`   | Previews the next version and changelog from the pending changesets.                       |
+| `npm run changeset:check`    | Checks every pending changeset's format.                                                   |
+| `npm run changeset:check-pr` | Checks **this branch's** changeset, and that there is one. CI runs the same check.         |
+| `npm run changeset:version`  | Uses up the pending changesets: bumps the version, writes the changelog. Run by `release`. |
+| `npm run release`            | Opens the release PR from all pending changesets (dry run unless `-- --yes`).              |
+| `npm run release:tag`        | After the release PR merges, tags it, which ships the release (dry run unless `-- --yes`). |
 
-**Scope:** the kit ends at the pushed tag. Deploys, publishes, and GitHub Releases are this
-repo's own workflows, triggered by `on: push: tags`.
+See [`docs/changesets.md`](../docs/changesets.md) for the release workflow and deploys.

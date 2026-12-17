@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { argv, env, platform } from 'node:process';
 import { parse } from 'jsonc-parser';
-import { readPackageVersion, readPendingChangesets } from './lib/changesets.mjs';
+import { readPackageVersion } from './lib/changesets.ts';
 
 const appPath = 'wrangler.jsonc';
 const agentPath = 'workers/reminder-agent/wrangler.jsonc';
@@ -97,8 +97,7 @@ if (import.meta.main) {
 	if (target !== env.DEPLOY_TARGET) throw new Error('GitHub environment mismatch');
 	required(env, 'CLOUDFLARE_API_TOKEN');
 	required(env, 'CLOUDFLARE_ACCOUNT_ID');
-	if (target === 'production' && readPendingChangesets().length)
-		throw new Error('Pending changesets remain');
+	// The workflow runs `node scripts/release-notes.ts verify` before a production deploy.
 	deploy(
 		(...args) => execFileSync('wrangler', args, { stdio: 'inherit', shell: platform === 'win32' }),
 		target,

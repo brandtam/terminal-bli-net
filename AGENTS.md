@@ -9,7 +9,10 @@
 - Check `docs/adr/` before changing filesystem persistence, document routing, or app/add-on registration.
 - Terminal HD stores its manifest/preferences in localStorage and blob file bodies in IndexedDB; update both docs and in-app copy if that storage model changes.
 - Use `docs/start-here.md` or `pnpm start-here` when the user asks how to get oriented, resume work, create a PR, write a change set, or prepare a release.
-- Add or update one `.changeset/*.md` file for every release-worthy user-facing, app-author-facing, storage, deploy, or public documentation change. Use `docs/changesets.md` and `.changeset/README.md` for the workflow.
+
+## Changesets and releases
+
+Every PR that changes what players or app authors see carries one `.changeset/*.md` note: user-facing, app-author-facing, storage, deploy or public documentation changes. Each line is a patch note starting with Added, Fixed, Improved, Changed or Removed, about the result and never the implementation, under one `area` from `release.config.ts`. Use the `write-changeset` skill and check it with `pnpm changeset:check-pr`. Tests, tooling and internal docs take the `skip-changeset` label instead. Never edit `CHANGELOG.md`, `.changeset/released/` or the version by hand. `pnpm release` and `pnpm release:tag` do that, through the `prepare-release` skill. Merges to `main` deploy staging. Only a `vX.Y.Z` tag deploys production. See `docs/changesets.md`. The release scripts are release-kit v2, copied verbatim from brandtam/skills: don't edit `scripts/*.ts`, `scripts/lib/*.ts`, `.changeset/README.md` or `.github/workflows/changeset.yml` here.
 
 ## Svelte MCP
 
