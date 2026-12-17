@@ -27,5 +27,8 @@ export default {
 	},
 
 	/** JSON files whose `version` follows package.json. package-lock.json is handled already. */
-	versionFiles: []
+	versionFiles: [],
+
+	/** .github/workflows/deploy.yml deploys production from the tag with Wrangler. */
+	tagDeploys: true
 } as const satisfies ReleaseConfig;

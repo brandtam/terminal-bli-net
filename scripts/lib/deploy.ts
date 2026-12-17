@@ -1,4 +1,4 @@
-// release-kit v2 — canonical source: brandtam/skills (skills/setup-release-kit)
+// release-kit v2.1 — canonical source: brandtam/skills (skills/setup-release-kit)
 // Copied verbatim by /setup-release-kit. Repo settings live in release.config.ts, not here.
 
 /**
@@ -18,6 +18,9 @@ const deploy = (config as ReleaseConfig).deploy
 
 export const TARGETS: string[] = deploy ? Object.keys(deploy.targets) : []
 export const isTarget = (value: string) => TARGETS.includes(value)
+
+/** Whether pushing a release tag deploys production, through the kit's deploys or the repo's own. */
+export const TAG_DEPLOYS = TARGETS.length > 0 || (config as ReleaseConfig).tagDeploys === true
 
 export const OUTPUT_DIR = '.cloudflare/output/v1/workers/default'
 

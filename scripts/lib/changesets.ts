@@ -1,4 +1,4 @@
-// release-kit v2 — canonical source: brandtam/skills (skills/setup-release-kit)
+// release-kit v2.1 — canonical source: brandtam/skills (skills/setup-release-kit)
 // Copied verbatim by /setup-release-kit. Repo settings live in release.config.ts, not here.
 
 /**
@@ -311,34 +311,151 @@ export function readPackageVersion({ root = process.cwd() }: RootOptions = {}): 
   return pkg.version
 }
 
-/**
- * The version lives in package.json, package-lock.json's two copies of it, and any JSON file
- * listed in release.config.ts `versionFiles` (for example an app manifest people see).
- */
-export function writePackageVersion(version: string, { root = process.cwd() }: RootOptions = {}): void {
-  const path = join(root, 'package.json')
-  const pkg = JSON.parse(readFileSync(path, 'utf-8')) as { version?: string }
-  pkg.version = version
-  writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`, 'utf-8')
-
-  const lockPath = join(root, 'package-lock.json')
-  if (existsSync(lockPath)) {
-    const lock = JSON.parse(readFileSync(lockPath, 'utf-8')) as {
-      version?: string
-      packages?: Record<string, { version?: string }>
+/** Where a string value sits in JSON text, by key path, so an edit can leave every other byte alone. */
+function jsonStringAt(
+  text: string,
+  path: readonly string[],
+): { start: number; end: number; value: string } | null {
+  const parents: (string | null)[] = []
+  let key: string | null = null
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+    if (char === '{' || char === '[') {
+      parents.push(key)
+      key = null
+    } else if (char === '}' || char === ']') {
+      parents.pop()
+      key = null
+    } else if (char === ',') {
+      key = null
+    } else if (char === '"') {
+      let end = i + 1
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1
+      const raw = text.slice(i, end + 1)
+      let next = end + 1
+      while (next < text.length && /\s/.test(text[next] ?? '')) next++
+      if (text[next] === ':') {
+        key = JSON.parse(raw) as string
+        i = next
+        continue
+      }
+      const at = parents.slice(1)
+      if (
+        key === path.at(-1) &&
+        at.length === path.length - 1 &&
+        at.every((part, n) => part === path[n])
+      ) {
+        return { start: i, end: end + 1, value: JSON.parse(raw) as string }
+      }
+      i = end
     }
-    lock.version = version
-    if (lock.packages?.['']) lock.packages[''].version = version
-    writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`, 'utf-8')
+  }
+  return null
+}
+
+/** Replaces one JSON string value in place, keeping the file's own indentation and layout. */
+function replaceJsonString(
+  text: string,
+  path: readonly string[],
+  value: string,
+  expected?: string,
+): string | null {
+  const found = jsonStringAt(text, path)
+  if (!found) return null
+  if (expected !== undefined && found.value !== expected) {
+    throw new Error(`${path.join('.')} is ${found.value}, expected ${expected}`)
+  }
+  return `${text.slice(0, found.start)}${JSON.stringify(value)}${text.slice(found.end)}`
+}
+
+/** A TOML manifest's own version: `[package]` (Cargo), `[workspace.package]` (Cargo) or `[project]` (Python). */
+function replaceTomlVersion(text: string, from: string, to: string): string {
+  const tables = /^\[(package|workspace\.package|project)\][ \t]*$/gm
+  let result: string | null = null
+  for (const table of text.matchAll(tables)) {
+    const start = (table.index ?? 0) + table[0].length
+    const rest = text.slice(start)
+    const next = rest.search(/^\[/m)
+    const body = next === -1 ? rest : rest.slice(0, next)
+    const line = body.match(/^version[ \t]*=[ \t]*"([^"]*)"/m)
+    if (!line) continue
+    if (result !== null) throw new Error('more than one table sets a version')
+    if (line[1] !== from) throw new Error(`version is ${line[1]}, expected ${from}`)
+    const at = start + (line.index ?? 0)
+    result = `${text.slice(0, at)}${line[0].replace(`"${from}"`, `"${to}"`)}${text.slice(at + line[0].length)}`
+  }
+  if (result === null)
+    throw new Error('no [package], [workspace.package] or [project] table sets a version')
+  return result
+}
+
+/** Cargo.lock: the rows for this repo's own crates (no `source`, so not from a registry or git) at the old version. */
+function replaceCargoLockVersions(text: string, from: string, to: string): string {
+  let changed = 0
+  const updated = text
+    .split(/(?=^\[\[package\]\]$)/m)
+    .map((row) => {
+      if (!row.startsWith('[[package]]') || /^source = /m.test(row)) return row
+      return row.replace(new RegExp(`^version = "${from.replace(/\./g, '\\.')}"$`, 'm'), () => {
+        changed++
+        return `version = "${to}"`
+      })
+    })
+    .join('')
+  if (!changed) throw new Error(`no workspace crate is at ${from}`)
+  return updated
+}
+
+/**
+ * The new contents of every file that carries the version, worked out before anything is written.
+ *
+ * The version lives in package.json, package-lock.json's two copies of it, and any file listed in
+ * release.config.ts `versionFiles`: a JSON file's `version`, a TOML manifest's own version
+ * (Cargo.toml, pyproject.toml), or Cargo.lock's rows for the repo's own crates. Each file keeps its
+ * own formatting: only the version changes. A version file that exists must be at the current
+ * version, so a release never leaves one behind.
+ */
+export function planVersionFiles(
+  version: string,
+  { root = process.cwd() }: RootOptions = {},
+): Map<string, string> {
+  const current = readPackageVersion({ root })
+  const writes = new Map<string, string>()
+  const read = (file: string) => readFileSync(join(root, file), 'utf-8')
+
+  const pkg = replaceJsonString(read('package.json'), ['version'], version)
+  if (pkg === null) throw new Error('package.json has no version')
+  writes.set('package.json', pkg)
+
+  if (existsSync(join(root, 'package-lock.json'))) {
+    let lock = read('package-lock.json')
+    lock = replaceJsonString(lock, ['version'], version) ?? lock
+    lock = replaceJsonString(lock, ['packages', '', 'version'], version) ?? lock
+    writes.set('package-lock.json', lock)
   }
 
   for (const file of versionFiles) {
-    const filePath = join(root, file)
-    if (!existsSync(filePath)) continue
-    const json = JSON.parse(readFileSync(filePath, 'utf-8')) as { version?: string }
-    json.version = version
-    writeFileSync(filePath, `${JSON.stringify(json, null, 2)}\n`, 'utf-8')
+    if (!existsSync(join(root, file))) continue
+    try {
+      const text = read(file)
+      if (basename(file) === 'Cargo.lock')
+        writes.set(file, replaceCargoLockVersions(text, current, version))
+      else if (file.endsWith('.toml')) writes.set(file, replaceTomlVersion(text, current, version))
+      else if (file.endsWith('.json')) {
+        const updated = replaceJsonString(text, ['version'], version, current)
+        if (updated === null) throw new Error('has no version')
+        writes.set(file, updated)
+      } else throw new Error('is not a JSON file, a TOML manifest or Cargo.lock')
+    } catch (error) {
+      throw new Error(`versionFiles: ${file}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
+  return writes
+}
+
+export function writePackageVersion(version: string, { root = process.cwd() }: RootOptions = {}): void {
+  for (const [file, text] of planVersionFiles(version, { root }))
+    writeFileSync(join(root, file), text, 'utf-8')
 }
 
 /** Every file a release changes, for `git add`. */
@@ -421,10 +538,11 @@ export function consumeChangesetsAndBumpVersion({
   const preview = previewVersionBump({ root, date })
   if (preview.changesets.length === 0 || !preview.newVersion || !preview.changelogEntry) return null
 
-  // Check every move first, so a clash leaves the versions and the changelog untouched.
+  // Check every move and version file first, so a problem leaves the versions and the changelog untouched.
   assertCanArchiveChangesets(preview.newVersion, preview.changesets, { root })
+  const versionWrites = planVersionFiles(preview.newVersion, { root })
   prependToChangelog(preview.changelogEntry, { root })
-  writePackageVersion(preview.newVersion, { root })
+  for (const [file, text] of versionWrites) writeFileSync(join(root, file), text, 'utf-8')
   const archived = archiveChangesets(preview.newVersion, preview.changesets, { root })
   return { ...preview, archived }
 }

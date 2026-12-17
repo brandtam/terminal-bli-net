@@ -1,4 +1,4 @@
-// release-kit v2 — canonical source: brandtam/skills (skills/setup-release-kit)
+// release-kit v2.1 — canonical source: brandtam/skills (skills/setup-release-kit)
 // Copied verbatim by /setup-release-kit. Repo settings live in release.config.ts, not here.
 
 import { execFileSync, spawnSync } from 'node:child_process'

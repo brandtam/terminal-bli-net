@@ -1,92 +1,92 @@
 {
-  "name": "terminal-bli-net",
-  "version": "1.1.0",
-  "private": true,
-  "description": "A retro TV terminal where AI-powered characters host shows you can chat with",
-  "author": "Brandt Milczewski <brandt@bli.dev>",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/brandtam/terminal-bli-net.git"
-  },
-  "homepage": "https://bli.net",
-  "packageManager": "pnpm@12.29.0",
-  "engines": {
-    "node": "26.x"
-  },
-  "type": "module",
-  "scripts": {
-    "help": "node scripts/start-here.js",
-    "start-here": "node scripts/start-here.js",
-    "dev": "node scripts/build-wasm.js && vite dev",
-    "build": "node scripts/build-wasm.js && svelte-kit sync && vite build",
-    "preview": "wrangler dev --local --port 4173",
-    "check": "node scripts/build-wasm.js && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "check:watch": "node scripts/build-wasm.js && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "test": "playwright test",
-    "test:unit": "node scripts/build-wasm.js && vitest run",
-    "test:unit:watch": "node scripts/build-wasm.js && vitest",
-    "lint": "prettier --check . && eslint .",
-    "lint:bots": "node scripts/lint-bots.js",
-    "lint:backup": "node scripts/lint-backup-coverage.js",
-    "changeset": "node scripts/changesets.ts",
-    "changeset:add": "node scripts/changesets.ts add",
-    "changeset:status": "node scripts/changesets.ts status",
-    "changeset:check": "node scripts/changesets.ts validate",
-    "changeset:check-pr": "node scripts/changesets.ts validate --branch-only --require-pending",
-    "changeset:version": "node scripts/changesets.ts version",
-    "release": "node scripts/release.ts",
-    "release:tag": "node scripts/release-tag.ts",
-    "format": "prettier --write .",
-    "prepare": "husky",
-    "deploy:ci": "node scripts/deploy-ci.js",
-    "deploy-cloudflare:dry": "pnpm build && wrangler deploy --dry-run",
-    "wasm": "node scripts/build-wasm.js --write",
-    "smoke:worker": "wrangler deploy --dry-run --outdir build/worker && node scripts/smoke-worker.mjs",
-    "bench:port": "node scripts/port-metrics.js && node scripts/bench-cga.js && node scripts/bench-backup.js && node scripts/bench-worker.js"
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "^0.100.1",
-    "agents": "^0.36.0",
-    "dompurify": "^3.5.1",
-    "marked": "^18.4.1",
-    "openai": "^6.49.0",
-    "zod": "^4.6.7"
-  },
-  "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.11.3",
-    "@cloudflare/workers-types": "^5.20261210.1",
-    "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.66.0",
-    "@sveltejs/adapter-cloudflare": "^8.0.4",
-    "@sveltejs/kit": "^3.5.2",
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@types/node": "^26.6.12",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.75.0",
-    "eslint": "^10.16.0",
-    "eslint-config-prettier": "^10.2.0",
-    "eslint-plugin-svelte": "^3.24.1",
-    "husky": "^9.1.7",
-    "jsonc-parser": "^3.3.1",
-    "lint-staged": "^17.7.0",
-    "miniflare": "^5.20261208.1",
-    "prettier": "^3.10.2",
-    "prettier-plugin-svelte": "^4.2.0",
-    "rollup-plugin-visualizer": "^7.3.0",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.8.0",
-    "typescript": "^6.0.3",
-    "vite": "^8.4.2",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.173.1"
-  },
-  "lint-staged": {
-    "*.{ts,svelte,js,css,json}": [
-      "prettier --write"
-    ],
-    "*.{ts,svelte,js}": [
-      "eslint --fix"
-    ]
-  }
+	"name": "terminal-bli-net",
+	"version": "1.1.0",
+	"private": true,
+	"description": "A retro TV terminal where AI-powered characters host shows you can chat with",
+	"author": "Brandt Milczewski <brandt@bli.dev>",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/brandtam/terminal-bli-net.git"
+	},
+	"homepage": "https://bli.net",
+	"packageManager": "pnpm@12.29.0",
+	"engines": {
+		"node": "26.x"
+	},
+	"type": "module",
+	"scripts": {
+		"help": "node scripts/start-here.js",
+		"start-here": "node scripts/start-here.js",
+		"dev": "node scripts/build-wasm.js && vite dev",
+		"build": "node scripts/build-wasm.js && svelte-kit sync && vite build",
+		"preview": "wrangler dev --local --port 4173",
+		"check": "node scripts/build-wasm.js && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check:watch": "node scripts/build-wasm.js && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"test": "playwright test",
+		"test:unit": "node scripts/build-wasm.js && vitest run",
+		"test:unit:watch": "node scripts/build-wasm.js && vitest",
+		"lint": "prettier --check . && eslint .",
+		"lint:bots": "node scripts/lint-bots.js",
+		"lint:backup": "node scripts/lint-backup-coverage.js",
+		"changeset": "node scripts/changesets.ts",
+		"changeset:add": "node scripts/changesets.ts add",
+		"changeset:status": "node scripts/changesets.ts status",
+		"changeset:check": "node scripts/changesets.ts validate",
+		"changeset:check-pr": "node scripts/changesets.ts validate --branch-only --require-pending",
+		"changeset:version": "node scripts/changesets.ts version",
+		"release": "node scripts/release.ts",
+		"release:tag": "node scripts/release-tag.ts",
+		"format": "prettier --write .",
+		"prepare": "husky",
+		"deploy:ci": "node scripts/deploy-ci.js",
+		"deploy-cloudflare:dry": "pnpm build && wrangler deploy --dry-run",
+		"wasm": "node scripts/build-wasm.js --write",
+		"smoke:worker": "wrangler deploy --dry-run --outdir build/worker && node scripts/smoke-worker.mjs",
+		"bench:port": "node scripts/port-metrics.js && node scripts/bench-cga.js && node scripts/bench-backup.js && node scripts/bench-worker.js"
+	},
+	"dependencies": {
+		"@anthropic-ai/sdk": "^0.100.1",
+		"agents": "^0.36.0",
+		"dompurify": "^3.5.1",
+		"marked": "^18.4.1",
+		"openai": "^6.49.0",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@cloudflare/vitest-plugin": "^1.11.3",
+		"@cloudflare/workers-types": "^5.20261210.1",
+		"@eslint/js": "^10.0.1",
+		"@playwright/test": "^1.66.0",
+		"@sveltejs/adapter-cloudflare": "^8.0.4",
+		"@sveltejs/kit": "^3.5.2",
+		"@sveltejs/vite-plugin-svelte": "^7.3.3",
+		"@types/node": "^26.6.12",
+		"@typescript-eslint/eslint-plugin": "^8.75.0",
+		"@typescript-eslint/parser": "^8.75.0",
+		"eslint": "^10.16.0",
+		"eslint-config-prettier": "^10.2.0",
+		"eslint-plugin-svelte": "^3.24.1",
+		"husky": "^9.1.7",
+		"jsonc-parser": "^3.3.1",
+		"lint-staged": "^17.7.0",
+		"miniflare": "^5.20261208.1",
+		"prettier": "^3.10.2",
+		"prettier-plugin-svelte": "^4.2.0",
+		"rollup-plugin-visualizer": "^7.3.0",
+		"svelte": "^5.60.2",
+		"svelte-check": "^4.8.0",
+		"typescript": "^6.0.3",
+		"vite": "^8.4.2",
+		"vitest": "^5.1.2",
+		"wrangler": "^4.173.1"
+	},
+	"lint-staged": {
+		"*.{ts,svelte,js,css,json}": [
+			"prettier --write"
+		],
+		"*.{ts,svelte,js}": [
+			"eslint --fix"
+		]
+	}
 }

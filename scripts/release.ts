@@ -1,4 +1,4 @@
-// release-kit v2 — canonical source: brandtam/skills (skills/setup-release-kit)
+// release-kit v2.1 — canonical source: brandtam/skills (skills/setup-release-kit)
 // Copied verbatim by /setup-release-kit. Repo settings live in release.config.ts, not here.
 
 /**
@@ -10,11 +10,17 @@
  * Run it from an up-to-date `main` after the feature PRs have merged and staging looks right. It
  * uses up every pending changeset into one version bump and one CHANGELOG.md entry, on a
  * `release/vX.Y.Z` PR labelled `skip-changeset` (a release PR uses notes up rather than adding
- * one). Once it merges, `npm run release:tag` tags the release, which deploys production.
+ * one). Once it merges, `npm run release:tag` tags the release, which ships it.
  */
 
 import { existsSync } from 'node:fs'
-import { RELEASE_FILES, consumeChangesetsAndBumpVersion, previewVersionBump } from './lib/changesets.ts'
+import {
+  RELEASE_FILES,
+  consumeChangesetsAndBumpVersion,
+  planVersionFiles,
+  previewVersionBump,
+} from './lib/changesets.ts'
+import { TAG_DEPLOYS } from './lib/deploy.ts'
 import { git, mainProblem, run } from './lib/git.ts'
 
 const APPLY = process.argv.slice(2).includes('--yes')
@@ -43,7 +49,10 @@ try {
   for (const c of preview.changesets) {
     console.log(`  - [${c.type}/${c.area}${c.headline ? '/headline' : ''}] ${c.filename}`)
   }
-  console.log(`\nVersion: ${preview.currentVersion} → ${preview.newVersion} (${preview.bumpType})\n`)
+  // Checks every version file now, so a problem stops the release before a branch exists.
+  const versionFiles = [...planVersionFiles(preview.newVersion).keys()]
+  console.log(`\nVersion: ${preview.currentVersion} → ${preview.newVersion} (${preview.bumpType})`)
+  console.log(`Version files: ${versionFiles.join(', ')}\n`)
   console.log('Changelog preview:\n')
   console.log(preview.changelogEntry.trimEnd())
   console.log('')
@@ -71,7 +80,7 @@ try {
   const body =
     `Release **${tag}**. Uses up the pending changesets into \`CHANGELOG.md\`, bumps the version and moves the notes to \`.changeset/released/${preview.newVersion}/\`. ` +
     `Labelled \`${SKIP_LABEL}\` because a release PR uses changesets up rather than adding one.\n\n` +
-    `Merging this changes nothing in production. After it merges, run \`npm run release:tag\` from an updated \`main\` to push ${tag}, which deploys production and then publishes the GitHub Release.\n\n---\n\n` +
+    `Merging this changes nothing in production. After it merges, run \`npm run release:tag\` from an updated \`main\` to push ${tag}, which ${TAG_DEPLOYS ? 'deploys production and then publishes' : 'publishes'} the GitHub Release.\n\n---\n\n` +
     (result.changelogEntry ?? preview.changelogEntry).trimEnd()
 
   console.log('Opening the release PR…')

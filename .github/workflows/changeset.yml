@@ -1,4 +1,4 @@
-# release-kit v2 — canonical source: brandtam/skills (skills/setup-release-kit). Copied verbatim.
+# release-kit v2.1 — canonical source: brandtam/skills (skills/setup-release-kit). Copied verbatim.
 name: Changeset
 
 # Every PR that changes what people see carries a changeset. Tests, tooling, docs and release

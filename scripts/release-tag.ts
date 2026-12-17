@@ -1,4 +1,4 @@
-// release-kit v2 — canonical source: brandtam/skills (skills/setup-release-kit)
+// release-kit v2.1 — canonical source: brandtam/skills (skills/setup-release-kit)
 // Copied verbatim by /setup-release-kit. Repo settings live in release.config.ts, not here.
 
 /**
@@ -10,13 +10,13 @@
  * Run it from an up-to-date `main` once the release PR has merged. The tag goes on the release
  * commit (the newest merge on main that bumped the version and changed CHANGELOG.md), so a PR
  * merged since then neither blocks the tag nor ships early. Pushing the tag is the release: CI
- * deploys production first when release.config.ts has deploys, then publishes the GitHub Release
+ * deploys production first when the repo deploys from the tag, then publishes the GitHub Release
  * from the CHANGELOG.md section. Tags never move. If vX.Y.Z already exists, ship a patch instead.
  */
 
 import { git, mainProblem, run } from './lib/git.ts'
 import { planReleaseTag } from './lib/release.ts'
-import { TARGETS } from './lib/deploy.ts'
+import { TAG_DEPLOYS } from './lib/deploy.ts'
 
 const APPLY = process.argv.slice(2).includes('--yes')
 
@@ -38,7 +38,7 @@ try {
       `(${plan.laterCommits} later merge(s) on main are not part of ${plan.tag} and ship in the next release.)`,
     )
   }
-  const ships = TARGETS.length
+  const ships = TAG_DEPLOYS
     ? 'deploys production straight away, then publishes the GitHub Release'
     : 'publishes the GitHub Release'
   console.log(`\nPushing ${plan.tag} ${ships}, with these notes:\n`)
@@ -59,7 +59,7 @@ try {
     throw error
   }
   console.log(`\nPushed ${plan.tag}. Follow the run in GitHub → Actions.`)
-  if (TARGETS.length) console.log('When production deploys, the workflow publishes the GitHub Release.')
+  if (TAG_DEPLOYS) console.log('When production deploys, the workflow publishes the GitHub Release.')
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error))
 }
